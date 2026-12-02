@@ -19,8 +19,10 @@ public sealed class MeterOcrService
             throw new DomainValidationException("Vui lòng chọn ảnh công tơ điện để nhận diện.", "ImageBase64");
         }
 
-        var apiKey = GeminiApiHelper.ResolveApiKey(request.GeminiApiKey);
-        string? geminiFallbackNote = null;
+        var provider = GeminiApiHelper.NormalizeProvider(request.AiProvider);
+        var apiKey = GeminiApiHelper.ResolveApiKey(request.GeminiApiKey, provider);
+        var engineName = provider == GeminiApiHelper.ProviderOpenAi ? "API bên thứ 3 Vision" : "Gemini Vision";
+        string? visionFallbackNote = null;
 
         if (!string.IsNullOrWhiteSpace(apiKey))
         {
@@ -34,7 +36,10 @@ public sealed class MeterOcrService
                 prompt,
                 request.MimeType,
                 request.ImageBase64,
-                cancellationToken);
+                cancellationToken,
+                provider,
+                request.AiApiBaseUrl,
+                request.AiProtocol);
 
             if (ok && !string.IsNullOrWhiteSpace(text) && TryParseGeminiOcrJson(text, out var reading, out var confidence, out var rawText))
             {
@@ -49,24 +54,24 @@ public sealed class MeterOcrService
                     return new MeterOcrResult(
                         DetectedIndex: reading.Value,
                         Confidence: confidence,
-                        EngineMode: "Gemini Vision",
+                        EngineMode: engineName,
                         RawText: rawText,
                         AnomalyWarning: warning,
                         IsSuspicious: isSuspicious,
-                        Explanation: $"Đã đọc chỉ số {reading.Value:N0} kWh bằng Gemini Vision (độ tin cậy {confidence:P0}).");
+                        Explanation: $"Đã đọc chỉ số {reading.Value:N0} kWh bằng {engineName} (độ tin cậy {confidence:P0}).");
                 }
 
                 return new MeterOcrResult(
                     DetectedIndex: null,
                     Confidence: confidence,
-                    EngineMode: "Gemini Vision",
+                    EngineMode: engineName,
                     RawText: rawText,
                     AnomalyWarning: "Ảnh mờ hoặc không nhìn thấy rõ dãy số kWh trên mặt công tơ.",
                     IsSuspicious: true,
                     Explanation: "Không đọc được dãy số rõ ràng từ ảnh. Vui lòng chụp lại rõ nét hơn hoặc nhập thủ công.");
             }
 
-            geminiFallbackNote = error ?? "Không đọc được phản hồi JSON từ Gemini Vision";
+            visionFallbackNote = error ?? $"Không đọc được phản hồi JSON từ {engineName}";
         }
 
         // Chế độ ngoại tuyến: trích xuất dãy số chỉ số từ tên tệp (phục vụ kiểm thử & demo không cần Internet).
@@ -79,8 +84,8 @@ public sealed class MeterOcrService
                 request.PreviousConsumptionKwh,
                 offlineConfidence);
 
-            var prefix = geminiFallbackNote is not null
-                ? $"Gemini Vision tạm thời không dùng được ({geminiFallbackNote}); đã dùng chế độ ngoại tuyến. "
+            var prefix = visionFallbackNote is not null
+                ? $"{engineName} tạm thời không dùng được ({visionFallbackNote}); đã dùng chế độ ngoại tuyến. "
                 : string.Empty;
 
             return new MeterOcrResult(
@@ -96,11 +101,11 @@ public sealed class MeterOcrService
         return new MeterOcrResult(
             DetectedIndex: null,
             Confidence: 0,
-            EngineMode: "Offline (Chưa có Gemini Key)",
+            EngineMode: "Offline (Chưa có API Key)",
             RawText: string.Empty,
-            AnomalyWarning: geminiFallbackNote ?? "Chưa cấu hình Gemini API Key nên chỉ nhận diện ảnh chụp đặt tên theo mẫu hoặc nhập trực tiếp.",
+            AnomalyWarning: visionFallbackNote ?? "Chưa cấu hình API Key AI nên chỉ nhận diện ảnh chụp đặt tên theo mẫu hoặc nhập trực tiếp.",
             IsSuspicious: true,
-            Explanation: "Để OCR mọi ảnh chụp công tơ bất kỳ, hãy nhập Gemini API Key miễn phí trong mục Trợ lý AI hoặc đặt tên ảnh kèm chỉ số (VD: KH001_1375.png).");
+            Explanation: "Để OCR mọi ảnh chụp công tơ bất kỳ, hãy cấu hình API Key trong mục Trợ lý AI hoặc đặt tên ảnh kèm chỉ số (VD: KH001_1375.png).");
     }
 
     public static (bool IsSuspicious, string? Warning) EvaluateAnomaly(

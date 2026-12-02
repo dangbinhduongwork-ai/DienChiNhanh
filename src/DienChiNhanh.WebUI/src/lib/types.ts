@@ -468,11 +468,60 @@ export interface PickAndOcrResponse {
   result?: MeterOcrResult;
 }
 
+export type AiProvider = 'Gemini' | 'OpenAICompatible';
+
+export type AiProtocol =
+  | 'Auto'
+  | 'OpenAiChat'
+  | 'OpenAiResponses'
+  | 'AnthropicMessages'
+  | 'GeminiNative';
+
+export interface DeleteMeterResultDto {
+  meterId: number;
+  customerId: number;
+  customerCode: string;
+  meterSerialNumber: string;
+  customerAlsoDeleted: boolean;
+  message: string;
+}
+
+export interface AiProviderProfileViewDto {
+  apiBaseUrl: string;
+  hasApiKey: boolean;
+  maskedApiKey: string;
+  model: string;
+  apiProtocol: AiProtocol;
+}
+
 export interface AiSettingsDto {
-  hasGeminiApiKey: boolean;
-  maskedGeminiApiKey: string;
-  geminiModel: string;
+  provider: AiProvider;
+  apiBaseUrl: string;
+  hasApiKey: boolean;
+  maskedApiKey: string;
+  model: string;
+  apiProtocol: AiProtocol;
   configPath: string;
+  geminiProfile: AiProviderProfileViewDto;
+  openAiProfile: AiProviderProfileViewDto;
+}
+
+export interface AiModelsResponse {
+  provider: AiProvider;
+  endpointUsed: string;
+  models: string[];
+  recommendedModel?: string | null;
+}
+
+export interface AiConnectionTestResponse {
+  ok: boolean;
+  provider: AiProvider;
+  endpointUsed: string;
+  protocolUsed: string;
+  modelUsed: string;
+  latencyMs: number;
+  replyPreview?: string | null;
+  error?: string | null;
 }
 
 export interface AppVersionCheckResult {
@@ -486,6 +535,15 @@ export interface AppVersionCheckResult {
   downloadAssetName?: string | null;
   checksumUrl?: string | null;
   publishedAt?: string | null;
+  downloadSizeBytes?: number | null;
+}
+
+export interface AppUpdateProgressDto {
+  stage: 'downloading' | 'verifying' | 'applying' | 'completed' | string;
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
 }
 
 export interface AppDownloadUpdateResult {
@@ -494,4 +552,7 @@ export interface AppDownloadUpdateResult {
   sha256: string;
   checksumVerified: boolean;
   launched: boolean;
+  willRestart?: boolean;
+  selfReplaceScheduled?: boolean;
+  message?: string;
 }

@@ -10,12 +10,14 @@ import {
   UserX,
   Loader2,
   ArrowLeftRight,
+  Trash2,
 } from 'lucide-react';
 import { BridgeError, invoke } from '../lib/bridge';
 import { formatNumber, formatPeriod } from '../lib/format';
 import {
   CustomerMeterDto,
   CustomerType,
+  DeleteMeterResultDto,
   MeterReplacementDto,
   ToastItem,
   UserRole,
@@ -58,6 +60,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ userRole, onToast 
   const [formError, setFormError] = useState<string | null>(null);
 
   const [confirmToggleOpen, setConfirmToggleOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [replaceModalOpen, setReplaceModalOpen] = useState(false);
 
   const selectedItem = items.find((i) => i.meterId === selectedMeterId) ?? null;
@@ -224,6 +227,32 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ userRole, onToast 
       await loadList(selectedItem.meterId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      onToast({ kind: 'error', message: msg });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteMeter = async () => {
+    if (!canEdit || !selectedItem || saving) return;
+    setSaving(true);
+    try {
+      const res = await invoke<DeleteMeterResultDto>('customers.deleteMeter', {
+        meterId: selectedItem.meterId,
+      });
+      setConfirmDeleteOpen(false);
+      onToast({
+        kind: 'success',
+        message: res.message,
+      });
+      await loadList(null);
+    } catch (err) {
+      const msg =
+        err instanceof BridgeError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Không thể xóa công tơ.';
       onToast({ kind: 'error', message: msg });
     } finally {
       setSaving(false);
@@ -455,6 +484,20 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ userRole, onToast 
                   <Power className="w-3 h-3" />
                   {isSelectedActive ? 'Ngừng' : 'Kích hoạt'}
                 </button>
+                <button
+                  type="button"
+                  disabled={saving || selectedItem.hasReadingHistory}
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  title={
+                    selectedItem.hasReadingHistory
+                      ? 'Công tơ đã có lịch sử ghi điện, không thể xóa vĩnh viễn (chỉ có thể Ngừng sử dụng).'
+                      : 'Xóa vĩnh viễn công tơ chưa phát sinh chỉ số'
+                  }
+                  className="h-7 px-2.5 rounded-md text-[11.5px] font-medium flex items-center gap-1 bg-[var(--danger-soft)] text-[var(--danger-text)] border border-[var(--danger)]/30 hover:opacity-85 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Xóa
+                </button>
               </div>
             )}
           </div>
@@ -675,6 +718,21 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ userRole, onToast 
         busy={saving}
         onConfirm={() => void handleToggleActive()}
         onCancel={() => setConfirmToggleOpen(false)}
+      />
+
+      <ConfirmModal
+        open={confirmDeleteOpen}
+        title="Xóa vĩnh viễn công tơ"
+        message={
+          selectedItem
+            ? `Bạn có chắc muốn XÓA vĩnh viễn công tơ ${selectedItem.meterSerialNumber} của hộ ${selectedItem.customerCode} (${selectedItem.fullName})?\n\nLưu ý: Nếu hộ này không còn công tơ nào khác, hồ sơ hộ cũng sẽ bị xóa. Công tơ đã có lịch sử ghi điện hoặc hóa đơn sẽ không thể xóa.`
+            : ''
+        }
+        confirmLabel="Xóa công tơ"
+        variant="danger"
+        busy={saving}
+        onConfirm={() => void handleDeleteMeter()}
+        onCancel={() => setConfirmDeleteOpen(false)}
       />
 
       <ReplaceMeterModal

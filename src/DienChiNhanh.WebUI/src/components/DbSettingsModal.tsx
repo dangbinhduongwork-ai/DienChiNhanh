@@ -20,6 +20,7 @@ import {
 
 interface DbSettingsModalProps {
   open: boolean;
+  isAuthenticated?: boolean;
   initialError?: string | null;
   onClose: () => void;
   onConnected: (info: AppInfoDto) => void;
@@ -32,6 +33,7 @@ const API_PRESETS = ['http://localhost:5088'];
 
 export const DbSettingsModal: React.FC<DbSettingsModalProps> = ({
   open,
+  isAuthenticated = false,
   initialError,
   onClose,
   onConnected,
@@ -63,8 +65,8 @@ export const DbSettingsModal: React.FC<DbSettingsModalProps> = ({
         if (!s) return;
         setConnectionMode(s.connectionMode === 'ApiServer' ? 'ApiServer' : 'DirectSql');
         setApiBaseUrl(s.apiBaseUrl || 'http://localhost:5088');
-        setServer(s.server || '.');
-        setDatabase(s.database || 'DienChiNhanh');
+        setServer(s.server || (isAuthenticated ? '.' : ''));
+        setDatabase(s.database || (isAuthenticated ? 'DienChiNhanh' : ''));
         setUseWindowsAuth(Boolean(s.useWindowsAuth));
         setUsername(s.username || '');
         setPassword(s.password || '');
@@ -73,7 +75,7 @@ export const DbSettingsModal: React.FC<DbSettingsModalProps> = ({
         );
       })
       .catch(() => {});
-  }, [open, initialError]);
+  }, [open, initialError, isAuthenticated]);
 
   useEffect(() => {
     if (!open) return;
@@ -150,7 +152,9 @@ export const DbSettingsModal: React.FC<DbSettingsModalProps> = ({
         message:
           info.connectionMode === 'ApiServer'
             ? `Đã kết nối API Server (${info.apiBaseUrl}).`
-            : `Đã kết nối SQL Server (${info.server} · ${info.database}).`,
+            : isAuthenticated && info.server
+              ? `Đã kết nối SQL Server (${info.server} · ${info.database}).`
+              : 'Đã lưu cấu hình và kết nối SQL Server thành công.',
       });
       onConnected(info);
       onClose();
@@ -197,6 +201,12 @@ export const DbSettingsModal: React.FC<DbSettingsModalProps> = ({
         </div>
 
         <form onSubmit={(e) => void handleSave(e)} className="p-5 space-y-4">
+          {!isAuthenticated && connectionMode === 'DirectSql' && (
+            <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)] text-[11.5px] text-[var(--text-muted)]">
+              Tên máy chủ và CSDL SQL hiện hành được ẩn trước khi đăng nhập để bảo mật thông tin hệ thống. Bạn vẫn có thể nhập máy chủ mới nếu cần.
+            </div>
+          )}
+
           {errorMsg && (
             <div className="p-3 rounded-lg bg-[var(--danger-soft)] border border-[var(--danger)]/30 flex items-start gap-2 text-[12px] text-[var(--danger-text)]">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />

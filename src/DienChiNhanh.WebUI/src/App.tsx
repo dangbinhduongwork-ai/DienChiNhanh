@@ -3,6 +3,8 @@ import { Loader2, Zap, Database } from 'lucide-react';
 import { invoke, subscribeHostEvents } from './lib/bridge';
 import {
   AppInfoDto,
+  AppUpdateProgressDto,
+  AppVersionCheckResult,
   DataChangedPayload,
   InvoiceFocusNav,
   TabKey,
@@ -49,6 +51,9 @@ export const App: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [dbModalOpen, setDbModalOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppVersionCheckResult | null>(null);
+  const [updateAutoStart, setUpdateAutoStart] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgressDto | null>(null);
   const [appInfo, setAppInfo] = useState<AppInfoDto | null>(null);
   const [currentUser, setCurrentUser] = useState<UserDto | null>(null);
   const currentUserRef = useRef<UserDto | null>(null);
@@ -127,7 +132,23 @@ export const App: React.FC = () => {
       })
       .catch(() => {});
 
-    return subscribeHostEvents((ev) => {
+    const timer = window.setTimeout(() => {
+      void invoke<AppVersionCheckResult>('app.checkUpdate')
+        .then((res) => {
+          if (!res) return;
+          setUpdateInfo(res);
+          if (res.hasUpdate) {
+            pushToast({
+              kind: 'info',
+              title: `Có phiên bản mới v${res.latestVersion}`,
+              message: `Bấm nút "Cập nhật v${res.latestVersion}" trên thanh tiêu đề để tự động tải và cài đặt.`,
+            });
+          }
+        })
+        .catch(() => {});
+    }, 1200);
+
+    const unsubscribe = subscribeHostEvents((ev) => {
       if (ev.event === 'window.stateChanged') {
         setMaximized(Boolean(ev.maximized));
       } else if (ev.event === 'db.statusChanged' && ev.info) {
@@ -140,6 +161,8 @@ export const App: React.FC = () => {
             setDbModalOpen(true);
           }
         }
+      } else if (ev.event === 'update.progress' && ev.payload) {
+        setUpdateProgress(ev.payload as AppUpdateProgressDto);
       } else if (ev.event === 'data.changed' && ev.payload) {
         const changed = ev.payload as DataChangedPayload;
         const activeUsername = currentUserRef.current?.username;
@@ -153,6 +176,11 @@ export const App: React.FC = () => {
         }
       }
     });
+
+    return () => {
+      window.clearTimeout(timer);
+      unsubscribe();
+    };
   }, [pushToast]);
 
   // Global keyboard shortcuts (Ctrl+K, Ctrl+0..6)
@@ -265,6 +293,16 @@ export const App: React.FC = () => {
     setActiveTab('dashboard');
   }, []);
 
+  const handleClickTitleBarUpdate = useCallback(() => {
+    setUpdateProgress(null);
+    if (updateInfo?.hasUpdate && updateInfo.downloadUrl) {
+      setUpdateAutoStart(true);
+    } else {
+      setUpdateAutoStart(false);
+    }
+    setUpdateModalOpen(true);
+  }, [updateInfo]);
+
   const isInitializing = appInfo === null || appInfo.initializing;
 
   const activePreset =
@@ -313,6 +351,9 @@ export const App: React.FC = () => {
         <TitleBar
           theme={themeConfig.mode}
           maximized={maximized}
+          updateInfo={updateInfo}
+          currentVersion={appInfo?.version}
+          onClickUpdate={handleClickTitleBarUpdate}
           onToggleTheme={handleToggleTheme}
           onOpenThemeSettings={() => setThemeModalOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
@@ -324,12 +365,13 @@ export const App: React.FC = () => {
               activeTab={activeTab}
               collapsed={sidebarCollapsed}
               appInfo={appInfo}
+              updateInfo={updateInfo}
               currentUser={currentUser}
               onSelectTab={setActiveTab}
               onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
               onOpenThemeSettings={() => setThemeModalOpen(true)}
               onOpenDbSettings={() => setDbModalOpen(true)}
-              onOpenUpdateModal={() => setUpdateModalOpen(true)}
+              onOpenUpdateModal={handleClickTitleBarUpdate}
               onLogout={handleLogout}
             />
           )}
@@ -354,11 +396,11 @@ export const App: React.FC = () => {
                   </p>
                 </div>
                 {appInfo && (
-                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border)] text-[11.5px] font-mono text-[var(--text-secondary)]">
+                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border)] text-[11.5px] text-[var(--text-secondary)]">
                     <Database className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                     {appInfo.connectionMode === 'ApiServer'
-                      ? appInfo.apiBaseUrl
-                      : `${appInfo.server} · ${appInfo.database}`}
+                      ? 'Đang kết nối máy chủ API Chi nhánh'
+                      : 'Hệ thống cơ sở dữ liệu chi nhánh'}
                   </div>
                 )}
               </div>
@@ -447,6 +489,7 @@ export const App: React.FC = () => {
 
       <DbSettingsModal
         open={dbModalOpen}
+        isAuthenticated={Boolean(currentUser)}
         initialError={
           appInfo && !appInfo.initializing && !appInfo.connected ? appInfo.connectionError : null
         }
@@ -458,7 +501,15 @@ export const App: React.FC = () => {
 
       <UpdateModal
         open={updateModalOpen}
-        onClose={() => setUpdateModalOpen(false)}
+        initialCheckResult={updateInfo}
+        autoStartDownload={updateAutoStart}
+        progress={updateProgress}
+        onUpdateChecked={setUpdateInfo}
+        onClearAutoStart={() => setUpdateAutoStart(false)}
+        onClose={() => {
+          setUpdateAutoStart(false);
+          setUpdateModalOpen(false);
+        }}
         onToast={pushToast}
       />
 

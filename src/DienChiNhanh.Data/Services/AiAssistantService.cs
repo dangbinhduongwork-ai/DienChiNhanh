@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -60,32 +61,119 @@ public sealed class AiAssistantService
             _ => await HandleOverviewAsync(year, month, cancellationToken)
         };
 
-        var apiKey = GeminiApiHelper.ResolveApiKey(request.GeminiApiKey);
+        var provider = GeminiApiHelper.NormalizeProvider(request.AiProvider);
+        var apiKey = GeminiApiHelper.ResolveApiKey(request.GeminiApiKey, provider);
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             return baseResponse;
         }
 
         var summaryPrompt = BuildGeminiGroundedPrompt(question, baseResponse);
-        var (ok, geminiText, error) = await GeminiApiHelper.GenerateTextAsync(
+        var (ok, aiText, error) = await GeminiApiHelper.GenerateTextAsync(
             apiKey,
             request.GeminiModel,
             summaryPrompt,
-            cancellationToken);
+            cancellationToken,
+            provider,
+            request.AiApiBaseUrl,
+            request.AiProtocol);
 
-        if (!ok || string.IsNullOrWhiteSpace(geminiText))
+        var providerLabel = provider == GeminiApiHelper.ProviderOpenAi ? "API bên thứ 3" : "Gemini";
+
+        if (!ok || string.IsNullOrWhiteSpace(aiText))
         {
             return baseResponse with
             {
-                Warning = $"Đã sử dụng phân tích SQL cục bộ (Gemini API không khả dụng: {error})."
+                Warning = $"Đã sử dụng phân tích SQL cục bộ ({providerLabel} không khả dụng: {error})."
             };
         }
 
         return baseResponse with
         {
-            Answer = geminiText,
-            EngineMode = "Gemini + SQL"
+            Answer = aiText,
+            EngineMode = $"{providerLabel} + SQL"
         };
+    }
+
+    public async Task<AiModelsResponse> FetchAvailableModelsAsync(
+        AiModelsRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var provider = GeminiApiHelper.NormalizeProvider(request.Provider);
+        var (endpointUsed, models) = await GeminiApiHelper.FetchModelsAsync(
+            provider,
+            request.ApiBaseUrl,
+            request.ApiKey,
+            cancellationToken);
+
+        return new AiModelsResponse(
+            provider,
+            endpointUsed,
+            models,
+            GeminiApiHelper.PickRecommendedModel(provider, models));
+    }
+
+    public async Task<AiConnectionTestResponse> TestConnectionAsync(
+        AiConnectionTestRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var provider = GeminiApiHelper.NormalizeProvider(request.Provider);
+        var protocol = GeminiApiHelper.NormalizeProtocol(request.ApiProtocol);
+        var apiKey = GeminiApiHelper.ResolveApiKey(request.ApiKey, provider);
+        var model = string.IsNullOrWhiteSpace(request.Model)
+            ? (provider == GeminiApiHelper.ProviderGemini ? GeminiApiHelper.DefaultModel : string.Empty)
+            : request.Model.Trim();
+
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return new AiConnectionTestResponse(
+                Ok: false,
+                Provider: provider,
+                EndpointUsed: request.ApiBaseUrl ?? string.Empty,
+                ProtocolUsed: protocol,
+                ModelUsed: model,
+                LatencyMs: 0,
+                ReplyPreview: null,
+                Error: "Chưa có API Key cho nhà cung cấp đang chọn.");
+        }
+
+        if (provider == GeminiApiHelper.ProviderOpenAi && string.IsNullOrWhiteSpace(model))
+        {
+            return new AiConnectionTestResponse(
+                Ok: false,
+                Provider: provider,
+                EndpointUsed: request.ApiBaseUrl ?? string.Empty,
+                ProtocolUsed: protocol,
+                ModelUsed: string.Empty,
+                LatencyMs: 0,
+                ReplyPreview: null,
+                Error: "Chưa chọn Model cho API bên thứ 3. Hãy bấm 'Tải danh sách Model' hoặc nhập tên model.");
+        }
+
+        var sw = Stopwatch.StartNew();
+        var res = await GeminiApiHelper.GenerateTextDetailedAsync(
+            apiKey,
+            model,
+            "Chỉ trả lời đúng 2 từ: KẾT NỐI OK",
+            cancellationToken,
+            provider,
+            request.ApiBaseUrl,
+            protocol);
+        sw.Stop();
+
+        var preview = string.IsNullOrWhiteSpace(res.Text)
+            ? null
+            : (res.Text.Length > 200 ? res.Text[..200] + "..." : res.Text);
+
+        return new AiConnectionTestResponse(
+            Ok: res.Ok,
+            Provider: provider,
+            EndpointUsed: res.EndpointUsed,
+            ProtocolUsed: res.ProtocolUsed,
+            ModelUsed: model,
+            LatencyMs: sw.ElapsedMilliseconds,
+            ReplyPreview: preview,
+            Error: res.Error);
     }
 
     private async Task<AiQueryResponse> HandleCustomerLookupAsync(

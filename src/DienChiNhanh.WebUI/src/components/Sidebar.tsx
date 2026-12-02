@@ -15,7 +15,7 @@ import {
   Sparkles,
   DownloadCloud,
 } from 'lucide-react';
-import { AppInfoDto, TabKey, UserDto, UserRole } from '../lib/types';
+import { AppInfoDto, AppVersionCheckResult, TabKey, UserDto, UserRole } from '../lib/types';
 import { formatRoleName } from '../views/AdminView';
 
 export interface NavItemConfig {
@@ -107,6 +107,7 @@ interface SidebarProps {
   activeTab: TabKey;
   collapsed: boolean;
   appInfo: AppInfoDto | null;
+  updateInfo?: AppVersionCheckResult | null;
   currentUser: UserDto | null;
   onSelectTab: (tab: TabKey) => void;
   onToggleCollapse: () => void;
@@ -120,6 +121,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   collapsed,
   appInfo,
+  updateInfo,
   currentUser,
   onSelectTab,
   onToggleCollapse,
@@ -128,6 +130,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenUpdateModal,
   onLogout,
 }) => {
+  const hasUpdate = Boolean(updateInfo?.hasUpdate);
   const isConnected = appInfo?.connected ?? true;
   const isInitializing = appInfo?.initializing ?? false;
   const isApiMode = appInfo?.connectionMode === 'ApiServer';
@@ -273,29 +276,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         {collapsed ? (
-          <button
-            type="button"
-            onClick={onOpenDbSettings}
-            title={`Cấu hình SQL Server (${serverLabel})`}
-            className="w-full h-9 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer relative"
-          >
-            <Database className="w-4 h-4" />
-            <span
-              className={`w-2 h-2 rounded-full absolute top-1.5 right-2.5 ${
-                isInitializing
-                  ? 'bg-amber-400 animate-pulse'
-                  : isConnected
-                    ? 'bg-emerald-500'
-                    : 'bg-rose-500'
-              }`}
-            />
-          </button>
+          <div className="space-y-1.5">
+            {hasUpdate && (
+              <button
+                type="button"
+                onClick={onOpenUpdateModal}
+                title={`Có bản mới v${updateInfo?.latestVersion} — bấm để cập nhật`}
+                className="w-full h-9 rounded-lg flex items-center justify-center text-emerald-400 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 transition-colors cursor-pointer relative"
+              >
+                <DownloadCloud className="w-4 h-4" />
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping absolute top-1.5 right-2.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenDbSettings}
+              title={`Cấu hình SQL Server (${serverLabel})`}
+              className="w-full h-9 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer relative"
+            >
+              <Database className="w-4 h-4" />
+              <span
+                className={`w-2 h-2 rounded-full absolute top-1.5 right-2.5 ${
+                  isInitializing
+                    ? 'bg-amber-400 animate-pulse'
+                    : isConnected
+                      ? 'bg-emerald-500'
+                      : 'bg-rose-500'
+                }`}
+              />
+            </button>
+          </div>
         ) : (
           <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border)] p-2.5 space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <span
-                  className={`w-2 h-2 rounded-full ${
+                  className={`w-2 h-2 rounded-full shrink-0 ${
                     isInitializing
                       ? 'bg-amber-400 animate-pulse'
                       : isConnected
@@ -303,7 +319,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         : 'bg-rose-500'
                   }`}
                 />
-                <span className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                <span className="text-[11.5px] font-medium text-[var(--text-primary)] truncate">
                   {isInitializing
                     ? isApiMode
                       ? 'Đang kết nối API...'
@@ -322,11 +338,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 type="button"
                 onClick={onOpenUpdateModal}
-                title="Kiểm tra phiên bản mới trên GitHub Releases"
-                className="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--accent-text)] border border-[var(--border)] inline-flex items-center gap-1 cursor-pointer"
+                title={
+                  hasUpdate
+                    ? `Có bản mới v${updateInfo?.latestVersion} — bấm để cập nhật`
+                    : 'Kiểm tra phiên bản mới trên GitHub Releases'
+                }
+                className={`text-[10.5px] font-mono px-1.5 py-0.5 rounded border inline-flex items-center gap-1 cursor-pointer shrink-0 ${
+                  hasUpdate
+                    ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-400/50 font-semibold'
+                    : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--accent-text)] border-[var(--border)]'
+                }`}
               >
+                {hasUpdate && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />}
                 <DownloadCloud className="w-3 h-3" />
-                v{appInfo?.version ?? '4.1.0'}
+                {hasUpdate ? `Có v${updateInfo?.latestVersion}` : `v${appInfo?.version ?? '4.2.0'}`}
               </button>
             </div>
             <p className="text-[11px] font-mono text-[var(--text-muted)] truncate" title={serverLabel}>

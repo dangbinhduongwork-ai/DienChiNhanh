@@ -9,9 +9,21 @@ import {
   Cpu,
   MessageSquare,
   Trash2,
+  RefreshCw,
+  Globe,
+  Activity,
+  XCircle,
 } from 'lucide-react';
 import { invoke } from '../lib/bridge';
-import { AiQueryResponse, AiSettingsDto, ToastItem } from '../lib/types';
+import {
+  AiConnectionTestResponse,
+  AiModelsResponse,
+  AiProtocol,
+  AiProvider,
+  AiQueryResponse,
+  AiSettingsDto,
+  ToastItem,
+} from '../lib/types';
 import { PeriodPicker } from '../components/PeriodPicker';
 
 interface AiAssistantViewProps {
@@ -27,6 +39,14 @@ const SAMPLE_PROMPTS = [
   'Tra cứu lịch sử sử dụng điện của hộ KH001',
 ];
 
+const PROTOCOL_OPTIONS: { value: AiProtocol; label: string }[] = [
+  { value: 'Auto', label: 'Tự động dò giao thức (Khuyên dùng)' },
+  { value: 'OpenAiChat', label: 'OpenAI Chat (/v1/chat/completions)' },
+  { value: 'OpenAiResponses', label: 'OpenAI Responses / Codex (/v1/responses)' },
+  { value: 'AnthropicMessages', label: 'Anthropic Claude (/v1/messages)' },
+  { value: 'GeminiNative', label: 'Gemini Native (/v1beta/models)' },
+];
+
 export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ onToast }) => {
   const [year, setYear] = useState(2026);
   const [month, setMonth] = useState(1);
@@ -36,16 +56,41 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ onToast }) => 
 
   const [aiSettings, setAiSettings] = useState<AiSettingsDto | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
+  const [providerInput, setProviderInput] = useState<AiProvider>('Gemini');
+  const [apiBaseUrlInput, setApiBaseUrlInput] = useState('');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [modelInput, setModelInput] = useState('gemini-2.5-flash');
+  const [protocolInput, setProtocolInput] = useState<AiProtocol>('GeminiNative');
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [modelFilter, setModelFilter] = useState('');
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [testResult, setTestResult] = useState<AiConnectionTestResponse | null>(null);
   const [savingKey, setSavingKey] = useState(false);
+
+  const applyProfileToForm = (cfg: AiSettingsDto | null, targetProvider: AiProvider) => {
+    if (targetProvider === 'OpenAICompatible') {
+      const profile = cfg?.openAiProfile;
+      setApiBaseUrlInput(profile?.apiBaseUrl || 'https://api.xingchiapi.com');
+      setModelInput(profile?.model || '');
+      setProtocolInput(profile?.apiProtocol || 'Auto');
+    } else {
+      const profile = cfg?.geminiProfile;
+      setApiBaseUrlInput(profile?.apiBaseUrl || '');
+      setModelInput(profile?.model || 'gemini-2.5-flash');
+      setProtocolInput('GeminiNative');
+    }
+  };
 
   const loadSettings = async () => {
     try {
       const cfg = await invoke<AiSettingsDto>('ai.getSettings');
       setAiSettings(cfg);
-      if (cfg?.geminiModel) {
-        setModelInput(cfg.geminiModel);
+      if (cfg) {
+        const activeProvider: AiProvider =
+          cfg.provider === 'OpenAICompatible' ? 'OpenAICompatible' : 'Gemini';
+        setProviderInput(activeProvider);
+        applyProfileToForm(cfg, activeProvider);
       }
     } catch {
       // ignore if session expired
@@ -55,6 +100,15 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ onToast }) => 
   useEffect(() => {
     void loadSettings();
   }, []);
+
+  const switchProvider = (nextProvider: AiProvider) => {
+    setProviderInput(nextProvider);
+    applyProfileToForm(aiSettings, nextProvider);
+    setApiKeyInput('');
+    setAvailableModels([]);
+    setModelFilter('');
+    setTestResult(null);
+  };
 
   const submitQuestion = async (rawQuestion?: string) => {
     const q = (rawQuestion ?? question).trim();
@@ -82,23 +136,95 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ onToast }) => 
     }
   };
 
+  const handleFetchModels = async () => {
+    if (loadingModels) return;
+    setLoadingModels(true);
+    setTestResult(null);
+    try {
+      const res = await invoke<AiModelsResponse>('ai.fetchModels', {
+        provider: providerInput,
+        apiBaseUrl: apiBaseUrlInput.trim() || null,
+        apiKey: apiKeyInput.trim() || null,
+      });
+      setAvailableModels(res.models);
+      if (res.models.length > 0 && (!modelInput.trim() || !res.models.includes(modelInput.trim()))) {
+        setModelInput(res.recommendedModel || res.models[0]);
+      }
+      onToast({
+        kind: res.models.length > 0 ? 'success' : 'info',
+        message:
+          res.models.length > 0
+            ? `Đã tải ${res.models.length} model từ ${res.endpointUsed}.`
+            : `Kết nối thành công tới ${res.endpointUsed} nhưng danh sách model trống.`,
+      });
+    } catch (err) {
+      onToast({
+        kind: 'error',
+        title: 'Không tải được danh sách Model',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    if (testingConnection) return;
+    setTestingConnection(true);
+    try {
+      const res = await invoke<AiConnectionTestResponse>('ai.testConnection', {
+        provider: providerInput,
+        apiBaseUrl: apiBaseUrlInput.trim() || null,
+        apiKey: apiKeyInput.trim() || null,
+        model: modelInput.trim(),
+        apiProtocol: isOpenAiMode ? protocolInput : 'GeminiNative',
+      });
+      setTestResult(res);
+      onToast({
+        kind: res.ok ? 'success' : 'error',
+        title: res.ok ? 'Kết nối AI thành công' : 'Kiểm tra kết nối thất bại',
+        message: res.ok
+          ? `${res.modelUsed} (${res.protocolUsed}) phản hồi trong ${res.latencyMs} ms.`
+          : res.error || 'Không rõ nguyên nhân lỗi.',
+      });
+    } catch (err) {
+      onToast({
+        kind: 'error',
+        title: 'Lỗi kiểm tra kết nối AI',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTestingConnection(false);
+    }
+  };
+
   const handleSaveKey = async (clearKey = false) => {
     if (savingKey) return;
     setSavingKey(true);
     try {
       const saved = await invoke<AiSettingsDto>('ai.saveSettings', {
-        geminiApiKey: clearKey ? '' : apiKeyInput.trim(),
-        geminiModel: modelInput.trim() || 'gemini-2.5-flash',
+        provider: providerInput,
+        apiBaseUrl: apiBaseUrlInput.trim(),
+        apiKey: clearKey ? '' : apiKeyInput.trim(),
+        model: modelInput.trim(),
+        apiProtocol: isOpenAiMode ? protocolInput : 'GeminiNative',
         clearKey,
       });
       setAiSettings(saved);
+      const savedProvider: AiProvider =
+        saved.provider === 'OpenAICompatible' ? 'OpenAICompatible' : 'Gemini';
+      setProviderInput(savedProvider);
+      applyProfileToForm(saved, savedProvider);
       setApiKeyInput('');
-      setConfigOpen(false);
+      setTestResult(null);
+      if (!clearKey) {
+        setConfigOpen(false);
+      }
       onToast({
         kind: 'success',
         message: clearKey
-          ? 'Đã xóa Gemini API Key, hệ thống dùng chế độ SQL Offline.'
-          : 'Đã lưu cấu hình AI cục bộ thành công.',
+          ? `Đã xóa API Key của ${savedProvider === 'OpenAICompatible' ? 'API bên thứ 3' : 'Google Gemini'}.`
+          : `Đã lưu cấu hình AI (${savedProvider === 'OpenAICompatible' ? 'API bên thứ 3' : 'Google Gemini'} · ${saved.model || 'Mặc định'}) thành công.`,
       });
     } catch (err) {
       onToast({
@@ -110,6 +236,17 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ onToast }) => 
     }
   };
 
+  const filteredModels = modelFilter.trim()
+    ? availableModels.filter((m) =>
+        m.toLowerCase().includes(modelFilter.trim().toLowerCase()),
+      )
+    : availableModels;
+
+  const isOpenAiMode = providerInput === 'OpenAICompatible';
+  const currentSavedProfile = isOpenAiMode
+    ? aiSettings?.openAiProfile
+    : aiSettings?.geminiProfile;
+
   return (
     <div className="h-full flex flex-col gap-3.5 animate-fade-in">
       {/* Header */}
@@ -120,7 +257,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ onToast }) => 
             7. Trợ lý AI Phân tích dữ liệu chi nhánh
           </h1>
           <p className="text-[12px] text-[var(--text-muted)]">
-            Hỏi bằng tiếng Việt tự nhiên về công nợ, sản lượng, đối soát kỳ trước &amp; cảnh báo bất thường (hỗ trợ cả Offline SQL và Gemini API).
+            Hỏi bằng tiếng Việt tự nhiên về công nợ, sản lượng, đối soát kỳ trước &amp; cảnh báo bất thường (hỗ trợ Offline SQL, Gemini &amp; API bên thứ 3).
           </p>
         </div>
 
@@ -139,85 +276,300 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ onToast }) => 
             className="h-8 px-3 rounded-lg text-[12px] font-medium flex items-center gap-1.5 bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border)] cursor-pointer"
           >
             <KeyRound className="w-3.5 h-3.5 text-[var(--accent-text)]" />
-            {aiSettings?.hasGeminiApiKey
-              ? `Gemini (${aiSettings.maskedGeminiApiKey})`
-              : 'Cấu hình Gemini Key'}
+            {aiSettings?.hasApiKey
+              ? `${aiSettings.provider === 'OpenAICompatible' ? 'API 3rd' : 'Gemini'} (${aiSettings.model || 'Mặc định'} · ${aiSettings.maskedApiKey})`
+              : 'Cấu hình API AI'}
           </button>
         </div>
       </div>
 
-      {/* Optional Gemini Config Panel */}
+      {/* Optional AI Config Panel (Gemini or OpenAI-Compatible 3rd-party) */}
       {configOpen && (
-        <div className="p-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] space-y-3">
+        <div className="cosmic-panel p-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">
-                Tùy chọn kết nối Google Gemini API (để tổng hợp câu trả lời nâng cao &amp; OCR ảnh bất kỳ)
+                Cấu hình nhà cung cấp AI (Google Gemini hoặc API bên thứ 3 đa giao thức)
               </h3>
               <p className="text-[11.5px] text-[var(--text-muted)]">
-                Nếu bỏ trống, trợ lý vẫn phân tích chính xác trực tiếp trên SQL Server bằng bộ phân tích tiếng Việt ngoại tuyến. Khóa chỉ lưu cục bộ tại máy bạn.
+                Mỗi nhà cung cấp lưu Key &amp; Model riêng biệt để tránh lẫn cấu hình. Nếu bỏ trống Key, hệ thống chạy hoàn toàn bằng Offline SQL.
               </p>
             </div>
+            {!isOpenAiMode && (
+              <button
+                type="button"
+                onClick={() =>
+                  void invoke('app.openExternalUrl', {
+                    url: 'https://aistudio.google.com/apikey',
+                  }).catch(() => {})
+                }
+                className="text-[11.5px] text-[var(--accent-text)] hover:underline cursor-pointer"
+              >
+                Lấy API Key miễn phí tại Google AI Studio ↗
+              </button>
+            )}
+          </div>
+
+          {/* Provider Switcher */}
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={() =>
-                void invoke('app.openExternalUrl', {
-                  url: 'https://aistudio.google.com/apikey',
-                }).catch(() => {})
-              }
-              className="text-[11.5px] text-[var(--accent-text)] hover:underline cursor-pointer"
+              onClick={() => switchProvider('OpenAICompatible')}
+              className={`h-8.5 px-3 rounded-lg text-[12px] font-medium border flex items-center justify-center gap-1.5 cursor-pointer ${
+                isOpenAiMode
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent)]/50'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border)] hover:text-[var(--text-primary)]'
+              }`}
             >
-              Lấy API Key miễn phí tại Google AI Studio ↗
+              <Globe className="w-3.5 h-3.5" />
+              API bên thứ 3 (OpenAI / Sub2API)
+              {aiSettings?.openAiProfile?.hasApiKey && (
+                <span className="text-[10px] opacity-80">• Đã lưu Key</span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchProvider('Gemini')}
+              className={`h-8.5 px-3 rounded-lg text-[12px] font-medium border flex items-center justify-center gap-1.5 cursor-pointer ${
+                !isOpenAiMode
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent)]/50'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Google Gemini
+              {aiSettings?.geminiProfile?.hasApiKey && (
+                <span className="text-[10px] opacity-80">• Đã lưu Key</span>
+              )}
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-            <div className="md:col-span-2">
+          {isOpenAiMode ? (
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+              <div className="md:col-span-7">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="text-[11px] font-medium text-[var(--text-secondary)]">
+                    API Endpoint Base URL *
+                  </label>
+                  <div className="flex items-center gap-2 text-[10.5px] font-mono">
+                    <button
+                      type="button"
+                      onClick={() => setApiBaseUrlInput('https://api.xingchiapi.com')}
+                      className="text-[var(--accent-text)] hover:underline cursor-pointer"
+                    >
+                      api.xingchiapi.com
+                    </button>
+                    <span className="text-[var(--text-muted)]">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setApiBaseUrlInput('https://api.xingchiapi.com/antigravity')}
+                      className="text-[var(--accent-text)] hover:underline cursor-pointer"
+                    >
+                      /antigravity
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={apiBaseUrlInput}
+                  onChange={(e) => setApiBaseUrlInput(e.target.value)}
+                  placeholder="https://api.xingchiapi.com"
+                  className="w-full h-8.5 px-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border)] focus:border-[var(--accent)] font-mono text-[12.5px] text-[var(--text-primary)] outline-none"
+                />
+              </div>
+
+              <div className="md:col-span-5">
+                <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+                  Giao thức gọi API
+                </label>
+                <select
+                  value={protocolInput}
+                  onChange={(e) => setProtocolInput(e.target.value as AiProtocol)}
+                  className="w-full h-8.5 px-2.5 rounded-lg bg-[var(--bg-input)] border border-[var(--border)] focus:border-[var(--accent)] text-[12px] text-[var(--text-primary)] outline-none"
+                >
+                  {PROTOCOL_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] font-medium text-[var(--text-secondary)]">
+                  Gemini Base URL (tùy chọn — bỏ trống nếu dùng Google chính thức)
+                </label>
+                {apiBaseUrlInput && (
+                  <button
+                    type="button"
+                    onClick={() => setApiBaseUrlInput('')}
+                    className="text-[10.5px] text-[var(--accent-text)] hover:underline cursor-pointer"
+                  >
+                    Đặt về mặc định Google
+                  </button>
+                )}
+              </div>
+              <input
+                type="text"
+                value={apiBaseUrlInput}
+                onChange={(e) => setApiBaseUrlInput(e.target.value)}
+                placeholder="Mặc định: https://generativelanguage.googleapis.com"
+                className="w-full h-8.5 px-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border)] focus:border-[var(--accent)] font-mono text-[12.5px] text-[var(--text-primary)] outline-none"
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+            <div className="md:col-span-5">
               <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                Gemini API Key {aiSettings?.hasGeminiApiKey ? `(đang lưu: ${aiSettings.maskedGeminiApiKey})` : ''}
+                API Key ({isOpenAiMode ? 'API bên thứ 3' : 'Gemini'}){' '}
+                {currentSavedProfile?.hasApiKey
+                  ? `(đang lưu: ${currentSavedProfile.maskedApiKey})`
+                  : '(chưa lưu)'}
               </label>
               <input
                 type="password"
                 value={apiKeyInput}
                 onChange={(e) => setApiKeyInput(e.target.value)}
-                placeholder="Dán AIza... (để trống nếu chỉ đổi model)"
+                placeholder={
+                  isOpenAiMode
+                    ? 'Dán sk-... (để trống nếu giữ key đang lưu)'
+                    : 'Dán AIza... hoặc AQ.A... (để trống nếu giữ key)'
+                }
                 className="w-full h-8.5 px-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border)] focus:border-[var(--accent)] font-mono text-[12.5px] text-[var(--text-primary)] outline-none"
               />
             </div>
-            <div>
+
+            <div className="md:col-span-4">
               <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                Model Gemini
+                Model AI đang chọn
               </label>
               <input
                 type="text"
                 value={modelInput}
                 onChange={(e) => setModelInput(e.target.value)}
-                placeholder="gemini-2.5-flash"
+                placeholder={isOpenAiMode ? 'Bấm Tải Model hoặc nhập tên...' : 'gemini-2.5-flash'}
                 className="w-full h-8.5 px-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border)] focus:border-[var(--accent)] font-mono text-[12.5px] text-[var(--text-primary)] outline-none"
               />
             </div>
+
+            <div className="md:col-span-3">
+              <button
+                type="button"
+                disabled={loadingModels}
+                onClick={() => void handleFetchModels()}
+                className="w-full h-8.5 px-3 rounded-lg text-[12px] font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-strong)] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingModels ? 'animate-spin' : ''}`} />
+                Tải danh sách Model
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {aiSettings?.hasGeminiApiKey && (
+          {availableModels.length > 0 && (
+            <div className="p-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                  Tìm thấy {availableModels.length} model — bấm để chọn nhanh:
+                </span>
+                <input
+                  type="text"
+                  value={modelFilter}
+                  onChange={(e) => setModelFilter(e.target.value)}
+                  placeholder="Lọc tên model (VD: gpt, claude, gemini)..."
+                  className="h-7 px-2.5 rounded-md bg-[var(--bg-input)] border border-[var(--border)] text-[11.5px] text-[var(--text-primary)] outline-none w-60"
+                />
+              </div>
+              <div className="max-h-32 overflow-y-auto flex flex-wrap gap-1.5">
+                {filteredModels.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setModelInput(m)}
+                    className={`px-2 py-1 rounded text-[11px] font-mono border cursor-pointer transition-colors ${
+                      modelInput === m
+                        ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border)]'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {testResult && (
+            <div
+              className={`p-3 rounded-lg border text-[12px] space-y-1 ${
+                testResult.ok
+                  ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--text-primary)]'
+                  : 'bg-[var(--danger-soft)] border-[var(--danger)]/40 text-[var(--danger-text)]'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                {testResult.ok ? (
+                  <CheckCircle2 className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
+                ) : (
+                  <XCircle className="w-4 h-4 shrink-0" />
+                )}
+                <span>
+                  {testResult.ok
+                    ? `Kết nối thành công (${testResult.latencyMs} ms)`
+                    : `Kết nối thất bại (${testResult.latencyMs} ms)`}
+                </span>
+              </div>
+              <div className="text-[11px] font-mono opacity-85 break-all">
+                Model: {testResult.modelUsed || '(trống)'} · Giao thức: {testResult.protocolUsed} · Endpoint:{' '}
+                {testResult.endpointUsed || '(mặc định)'}
+              </div>
+              {testResult.ok && testResult.replyPreview && (
+                <div className="text-[11.5px]">Phản hồi thử: “{testResult.replyPreview}”</div>
+              )}
+              {!testResult.ok && testResult.error && (
+                <div className="text-[11.5px] whitespace-pre-wrap break-words">{testResult.error}</div>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={testingConnection}
+              onClick={() => void handleTestConnection()}
+              className="h-8 px-3 rounded-lg text-[12px] font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-strong)] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {testingConnection ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Activity className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+              )}
+              Kiểm tra kết nối
+            </button>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {currentSavedProfile?.hasApiKey && (
+                <button
+                  type="button"
+                  disabled={savingKey}
+                  onClick={() => void handleSaveKey(true)}
+                  className="h-8 px-3 rounded-lg text-[12px] font-medium text-[var(--danger-text)] bg-[var(--danger-soft)] hover:opacity-90 flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Xóa Key mục này
+                </button>
+              )}
               <button
                 type="button"
                 disabled={savingKey}
-                onClick={() => void handleSaveKey(true)}
-                className="h-8 px-3 rounded-lg text-[12px] font-medium text-[var(--danger-text)] bg-[var(--danger-soft)] hover:opacity-90 flex items-center gap-1 cursor-pointer"
+                onClick={() => void handleSaveKey(false)}
+                className="h-8 px-3.5 rounded-lg text-[12px] font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white cursor-pointer disabled:opacity-50"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                Xóa Key
+                Lưu &amp; Kích hoạt cấu hình này
               </button>
-            )}
-            <button
-              type="button"
-              disabled={savingKey}
-              onClick={() => void handleSaveKey(false)}
-              className="h-8 px-3.5 rounded-lg text-[12px] font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white cursor-pointer disabled:opacity-50"
-            >
-              Lưu cấu hình AI
-            </button>
+            </div>
           </div>
         </div>
       )}
@@ -317,9 +669,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ onToast }) => 
               </p>
 
               {response.warning && (
-                <div className="p-2.5 rounded-lg bg-[var(--warning-soft)] border border-[var(--warning)]/30 flex items-center gap-2 text-[11.5px] text-[var(--warning-text)]">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>{response.warning}</span>
+                <div className="p-2.5 rounded-lg bg-[var(--warning-soft)] border border-[var(--warning)]/30 flex items-start gap-2 text-[11.5px] text-[var(--warning-text)]">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span className="whitespace-pre-wrap break-words">{response.warning}</span>
                 </div>
               )}
             </div>

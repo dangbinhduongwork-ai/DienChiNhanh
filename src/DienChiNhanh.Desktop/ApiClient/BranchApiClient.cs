@@ -39,7 +39,7 @@ public sealed class BranchApiClient : IDisposable, IAsyncDisposable
         Converters = { new JsonStringEnumConverter() }
     };
 
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(25) };
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(95) };
     private string _baseUrl = "http://localhost:5088";
     private string? _jwtToken;
     private HubConnection? _hubConnection;
@@ -164,6 +164,9 @@ public sealed class BranchApiClient : IDisposable, IAsyncDisposable
     public Task SetMeterActiveAsync(int meterId, bool isActive) =>
         SendJsonAsync<JsonElement>(HttpMethod.Patch, $"/api/meters/{meterId}/active", new { isActive });
 
+    public Task<DeleteMeterResultDto> DeleteMeterAsync(int meterId) =>
+        SendJsonAsync<DeleteMeterResultDto>(HttpMethod.Delete, $"/api/meters/{meterId}");
+
     public Task<MeterReplacementDto> ReplaceMeterAsync(ReplaceMeterRequest req) =>
         SendJsonAsync<MeterReplacementDto>(HttpMethod.Post, "/api/meters/replace", req);
 
@@ -222,6 +225,12 @@ public sealed class BranchApiClient : IDisposable, IAsyncDisposable
 
     public Task<AiQueryResponse> AskAiAsync(AiQueryRequest req) =>
         SendJsonAsync<AiQueryResponse>(HttpMethod.Post, "/api/ai/ask", req);
+
+    public Task<AiModelsResponse> FetchAiModelsAsync(AiModelsRequest req) =>
+        SendJsonAsync<AiModelsResponse>(HttpMethod.Post, "/api/ai/models", req);
+
+    public Task<AiConnectionTestResponse> TestAiConnectionAsync(AiConnectionTestRequest req) =>
+        SendJsonAsync<AiConnectionTestResponse>(HttpMethod.Post, "/api/ai/test", req);
 
     public Task<MeterOcrResult> OcrMeterAsync(MeterOcrRequest req) =>
         SendJsonAsync<MeterOcrResult>(HttpMethod.Post, "/api/ai/ocr-meter", req);

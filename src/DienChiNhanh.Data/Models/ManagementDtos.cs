@@ -92,3 +92,11 @@ public sealed record PeriodReportDto(
     int PaidCount,
     int UnpaidCount,
     IReadOnlyList<PeriodReportRowDto> Rows);
+
+public sealed record DeleteMeterResultDto(
+    int MeterId,
+    int CustomerId,
+    string CustomerCode,
+    string MeterSerialNumber,
+    bool CustomerAlsoDeleted,
+    string Message);

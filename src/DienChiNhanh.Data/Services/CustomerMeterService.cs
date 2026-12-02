@@ -491,4 +491,80 @@ public sealed class CustomerMeterService
             ReplacedAt: r.ReplacedAt))
             .ToList();
     }
+
+    public async Task<DeleteMeterResultDto> DeleteMeterAsync(
+        int meterId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+
+        var meter = await db.Meters
+            .Include(m => m.Customer)
+            .FirstOrDefaultAsync(m => m.Id == meterId, cancellationToken)
+            ?? throw new DomainValidationException("Không tìm thấy công tơ cần xóa.");
+
+        var hasReadings = await db.MeterReadings.AnyAsync(r => r.MeterId == meterId, cancellationToken);
+        var hasInvoices = await db.Invoices.AnyAsync(i => i.MeterId == meterId, cancellationToken);
+        var hasReplacements = await db.MeterReplacements.AnyAsync(
+            r => r.OldMeterId == meterId || r.NewMeterId == meterId,
+            cancellationToken);
+
+        if (hasReadings || hasInvoices || hasReplacements)
+        {
+            throw new DomainValidationException(
+                $"Công tơ '{meter.SerialNumber}' đã có lịch sử ghi điện, hóa đơn hoặc đổi công tơ nên không thể xóa vĩnh viễn. Vui lòng chọn 'Ngừng sử dụng' để bảo toàn dữ liệu lịch sử.");
+        }
+
+        var customerId = meter.CustomerId;
+        var customerCode = meter.Customer.Code;
+        var serialNumber = meter.SerialNumber;
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            db.Meters.Remove(meter);
+            await db.SaveChangesAsync(cancellationToken);
+
+            var hasOtherMeters = await db.Meters.AnyAsync(m => m.CustomerId == customerId, cancellationToken);
+            var hasCustomerReplacements = await db.MeterReplacements.AnyAsync(r => r.CustomerId == customerId, cancellationToken);
+
+            var customerAlsoDeleted = false;
+            if (!hasOtherMeters && !hasCustomerReplacements)
+            {
+                db.Customers.Remove(meter.Customer);
+                await db.SaveChangesAsync(cancellationToken);
+                customerAlsoDeleted = true;
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+
+            var message = customerAlsoDeleted
+                ? $"Đã xóa công tơ {serialNumber} và hồ sơ hộ {customerCode} (chưa phát sinh dữ liệu)."
+                : $"Đã xóa công tơ {serialNumber} khỏi hộ {customerCode}.";
+
+            return new DeleteMeterResultDto(
+                MeterId: meterId,
+                CustomerId: customerId,
+                CustomerCode: customerCode,
+                MeterSerialNumber: serialNumber,
+                CustomerAlsoDeleted: customerAlsoDeleted,
+                Message: message);
+        }
+        catch (DomainValidationException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw;
+        }
+        catch (DbUpdateException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw new DomainValidationException(
+                $"Không thể xóa công tơ '{serialNumber}' vì đang được tham chiếu trong dữ liệu chi nhánh. Vui lòng chọn 'Ngừng sử dụng'.");
+        }
+        catch
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
 }

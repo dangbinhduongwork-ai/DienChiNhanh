@@ -136,6 +136,28 @@ public sealed class WebBridgeHandler
         });
     }
 
+    private void EmitUpdateProgress(AppUpdateProgressDto progress)
+    {
+        if (_window is null || _webView is null)
+        {
+            return;
+        }
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            @event = "update.progress",
+            payload = progress
+        }, JsonOptions);
+
+        _ = _window.Dispatcher.InvokeAsync(() =>
+        {
+            if (_webView is not null)
+            {
+                _webView.PostWebMessageAsJson(payload);
+            }
+        });
+    }
+
     public void NotifyDatabaseStateChanged()
     {
         if (_window is null || _webView is null)
@@ -285,7 +307,23 @@ public sealed class WebBridgeHandler
             }
 
             case "db.getSettings":
-                return _dbFactory.CurrentSettings;
+            {
+                var current = _dbFactory.CurrentSettings;
+                if (_currentUser is null)
+                {
+                    return new DatabaseConnectionSettings(
+                        Server: string.Empty,
+                        Database: string.Empty,
+                        UseWindowsAuth: true,
+                        Username: string.Empty,
+                        Password: string.Empty,
+                        TrustServerCertificate: current.TrustServerCertificate,
+                        ConnectionMode: current.ConnectionMode,
+                        ApiBaseUrl: current.ApiBaseUrl);
+                }
+
+                return current;
+            }
 
             case "db.testConnection":
             {
@@ -370,6 +408,7 @@ public sealed class WebBridgeHandler
                     "AppUser",
                     user.Username,
                     $"Đăng nhập hệ thống với vai trò {FormatRoleLabel(user.Role)}.");
+                NotifyDatabaseStateChanged();
                 return user;
             }
 
@@ -402,6 +441,7 @@ public sealed class WebBridgeHandler
                     {
                         // Không chặn đăng xuất nếu ghi log gặp lỗi mạng tạm thời.
                     }
+                    NotifyDatabaseStateChanged();
                 }
                 return new { ok = true };
             }
@@ -522,6 +562,25 @@ public sealed class WebBridgeHandler
                     meterId.ToString(),
                     $"Chuyển công tơ ID={meterId} sang trạng thái {(isActive ? "Đang hoạt động" : "Ngừng sử dụng")}.");
                 return new { ok = true };
+            }
+
+            case "customers.deleteMeter":
+            {
+                var actor = RequireRoles(UserRole.Admin, UserRole.MeterReader);
+                var meterId = GetInt(p, "meterId");
+                if (IsApiMode)
+                {
+                    return await _apiClient.DeleteMeterAsync(meterId);
+                }
+
+                var deleted = await _customerService.DeleteMeterAsync(meterId);
+                await LogActorAsync(
+                    actor,
+                    "Meter.Delete",
+                    "Meter",
+                    deleted.MeterSerialNumber,
+                    deleted.Message);
+                return deleted;
             }
 
             case "customers.replaceMeter":
@@ -894,10 +953,54 @@ public sealed class WebBridgeHandler
             case "ai.saveSettings":
             {
                 RequireAuthenticated();
-                var apiKey = GetString(p, "geminiApiKey");
-                var model = GetString(p, "geminiModel");
+                var provider = GetString(p, "provider");
+                var apiBaseUrl = GetString(p, "apiBaseUrl");
+                var apiKey = GetString(p, "apiKey") ?? GetString(p, "geminiApiKey");
+                var model = GetString(p, "model") ?? GetString(p, "geminiModel");
+                var apiProtocol = GetString(p, "apiProtocol");
                 var clearKey = GetBool(p, "clearKey", false);
-                return AiSettingsStore.Save(apiKey, model, clearKey);
+                return AiSettingsStore.Save(provider, apiBaseUrl, apiKey, model, clearKey, apiProtocol);
+            }
+
+            case "ai.fetchModels":
+            {
+                RequireAuthenticated();
+                var cfg = AiSettingsStore.Load();
+                var provider = GeminiApiHelper.NormalizeProvider(GetString(p, "provider") ?? cfg.Provider);
+                var apiBaseUrl = GetString(p, "apiBaseUrl") ?? cfg.GetEffectiveBaseUrl(provider);
+                var rawKey = GetString(p, "apiKey");
+                var savedKey = cfg.GetEffectiveApiKey(provider);
+                var effectiveKey = !string.IsNullOrWhiteSpace(rawKey)
+                    ? rawKey.Trim()
+                    : (string.IsNullOrWhiteSpace(savedKey) ? null : savedKey);
+
+                var req = new AiModelsRequest(provider, apiBaseUrl, effectiveKey);
+                return IsApiMode
+                    ? await _apiClient.FetchAiModelsAsync(req)
+                    : await _aiAssistantService.FetchAvailableModelsAsync(req);
+            }
+
+            case "ai.testConnection":
+            {
+                RequireAuthenticated();
+                var cfg = AiSettingsStore.Load();
+                var provider = GeminiApiHelper.NormalizeProvider(GetString(p, "provider") ?? cfg.Provider);
+                var apiBaseUrl = GetString(p, "apiBaseUrl") ?? cfg.GetEffectiveBaseUrl(provider);
+                var rawKey = GetString(p, "apiKey");
+                var savedKey = cfg.GetEffectiveApiKey(provider);
+                var effectiveKey = !string.IsNullOrWhiteSpace(rawKey)
+                    ? rawKey.Trim()
+                    : (string.IsNullOrWhiteSpace(savedKey) ? null : savedKey);
+                var rawModel = GetString(p, "model");
+                var effectiveModel = !string.IsNullOrWhiteSpace(rawModel)
+                    ? rawModel.Trim()
+                    : cfg.GetEffectiveModel(provider);
+                var apiProtocol = GetString(p, "apiProtocol") ?? cfg.GetEffectiveProtocol(provider);
+
+                var req = new AiConnectionTestRequest(provider, apiBaseUrl, effectiveKey, effectiveModel, apiProtocol);
+                return IsApiMode
+                    ? await _apiClient.TestAiConnectionAsync(req)
+                    : await _aiAssistantService.TestConnectionAsync(req);
             }
 
             case "ai.ask":
@@ -907,12 +1010,16 @@ public sealed class WebBridgeHandler
                 var defaultYear = GetInt(p, "defaultYear");
                 var defaultMonth = GetInt(p, "defaultMonth");
                 var cfg = AiSettingsStore.Load();
+                var activeKey = cfg.GetEffectiveApiKey();
                 var req = new AiQueryRequest(
                     Question: question,
                     DefaultYear: defaultYear,
                     DefaultMonth: defaultMonth,
-                    GeminiApiKey: string.IsNullOrWhiteSpace(cfg.GeminiApiKey) ? null : cfg.GeminiApiKey,
-                    GeminiModel: cfg.GeminiModel);
+                    GeminiApiKey: string.IsNullOrWhiteSpace(activeKey) ? null : activeKey,
+                    GeminiModel: cfg.GetEffectiveModel(),
+                    AiProvider: cfg.Provider,
+                    AiApiBaseUrl: cfg.GetEffectiveBaseUrl(),
+                    AiProtocol: cfg.GetEffectiveProtocol());
 
                 return IsApiMode
                     ? await _apiClient.AskAiAsync(req)
@@ -955,14 +1062,18 @@ public sealed class WebBridgeHandler
                 var base64 = Convert.ToBase64String(bytes);
                 var fileName = Path.GetFileName(selectedPath);
                 var cfg = AiSettingsStore.Load();
+                var activeKey = cfg.GetEffectiveApiKey();
                 var req = new MeterOcrRequest(
                     ImageBase64: base64,
                     MimeType: mimeType,
                     OldIndex: oldIndex,
                     PreviousConsumptionKwh: previousConsumptionKwh,
                     FileName: fileName,
-                    GeminiApiKey: string.IsNullOrWhiteSpace(cfg.GeminiApiKey) ? null : cfg.GeminiApiKey,
-                    GeminiModel: cfg.GeminiModel);
+                    GeminiApiKey: string.IsNullOrWhiteSpace(activeKey) ? null : activeKey,
+                    GeminiModel: cfg.GetEffectiveModel(),
+                    AiProvider: cfg.Provider,
+                    AiApiBaseUrl: cfg.GetEffectiveBaseUrl(),
+                    AiProtocol: cfg.GetEffectiveProtocol());
 
                 var result = IsApiMode
                     ? await _apiClient.OcrMeterAsync(req)
@@ -986,7 +1097,20 @@ public sealed class WebBridgeHandler
                 var assetName = GetString(p, "assetName") ?? "DienChiNhanh.Desktop.exe";
                 var checksumUrl = GetString(p, "checksumUrl");
                 var launchInstaller = GetBool(p, "launchInstaller", true);
-                return await _appUpdateService.DownloadAndVerifyAsync(downloadUrl, assetName, checksumUrl, launchInstaller);
+                var result = await _appUpdateService.DownloadAndVerifyAsync(
+                    downloadUrl,
+                    assetName,
+                    checksumUrl,
+                    launchInstaller,
+                    EmitUpdateProgress);
+
+                if (result.WillRestart)
+                {
+                    _ = Task.Delay(650).ContinueWith(_ =>
+                        RunOnUiThread(() => Application.Current?.Shutdown()));
+                }
+
+                return result;
             }
 
             case "app.openExternalUrl":
@@ -1209,8 +1333,9 @@ public sealed class WebBridgeHandler
     private object BuildAppInfo()
     {
         var version = Assembly.GetExecutingAssembly().GetName().Version;
-        var versionText = version is not null ? $"{version.Major}.{version.Minor}.{version.Build}" : "3.0.0";
+        var versionText = version is not null ? $"{version.Major}.{version.Minor}.{version.Build}" : "4.2.0";
         var current = _dbFactory.CurrentSettings;
+        var isAuthenticated = _currentUser is not null;
 
         return new
         {
@@ -1218,13 +1343,13 @@ public sealed class WebBridgeHandler
             connectionMode = string.IsNullOrWhiteSpace(current.ConnectionMode) ? "DirectSql" : current.ConnectionMode,
             apiBaseUrl = string.IsNullOrWhiteSpace(current.ApiBaseUrl) ? "http://localhost:5088" : current.ApiBaseUrl,
             signalRConnected = _apiClient.IsSignalRConnected,
-            server = current.Server,
-            database = current.Database,
-            useWindowsAuth = current.UseWindowsAuth,
+            server = isAuthenticated ? current.Server : string.Empty,
+            database = isAuthenticated ? current.Database : string.Empty,
+            useWindowsAuth = isAuthenticated ? current.UseWindowsAuth : true,
             initializing = _dbState.IsInitializing,
             connected = _dbState.IsConnected,
             connectionError = _dbState.ConnectionError,
-            configPath = DatabaseConfig.GetConfigFilePath()
+            configPath = isAuthenticated ? DatabaseConfig.GetConfigFilePath() : string.Empty
         };
     }
 

@@ -191,12 +191,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </form>
 
         <div className="px-6 py-3 bg-[var(--bg-elevated)] border-t border-[var(--border)] flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
-          <span className="truncate font-mono">
+          <span className="truncate">
             {appInfo
               ? appInfo.connectionMode === 'ApiServer'
-                ? `API · ${appInfo.apiBaseUrl}`
-                : `${appInfo.server} · ${appInfo.database}`
-              : 'SQL Server'}
+                ? appInfo.connected
+                  ? 'API Server · Đã sẵn sàng'
+                  : 'API Server · Chưa kết nối'
+                : appInfo.connected
+                  ? 'CSDL SQL · Đã sẵn sàng'
+                  : 'CSDL SQL · Chưa kết nối'
+              : 'Đang kiểm tra kết nối...'}
           </span>
           <div className="flex items-center gap-3 shrink-0 ml-2">
             {onOpenThemeSettings && (

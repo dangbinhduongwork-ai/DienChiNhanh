@@ -5,17 +5,21 @@ import {
   Sun,
   Moon,
   Sparkles,
+  DownloadCloud,
   Minus,
   Square,
   Copy,
   X,
 } from 'lucide-react';
-import { ThemeMode } from '../lib/types';
+import { AppVersionCheckResult, ThemeMode } from '../lib/types';
 import { invoke } from '../lib/bridge';
 
 interface TitleBarProps {
   theme: ThemeMode;
   maximized: boolean;
+  updateInfo: AppVersionCheckResult | null;
+  currentVersion?: string;
+  onClickUpdate: () => void;
   onToggleTheme: () => void;
   onOpenThemeSettings: () => void;
   onOpenPalette: () => void;
@@ -24,6 +28,9 @@ interface TitleBarProps {
 export const TitleBar: React.FC<TitleBarProps> = ({
   theme,
   maximized,
+  updateInfo,
+  currentVersion,
+  onClickUpdate,
   onToggleTheme,
   onOpenThemeSettings,
   onOpenPalette,
@@ -40,6 +47,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     if (target.closest('button, input, select, [data-no-drag="true"]')) return;
     void invoke('window.toggleMaximize').catch(() => {});
   };
+
+  const hasUpdate = Boolean(updateInfo?.hasUpdate);
+  const displayVersion = currentVersion || updateInfo?.currentVersion || '4.2.0';
 
   return (
     <header
@@ -66,11 +76,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </span>
       </div>
 
-      {/* Center: Command Palette trigger (Cursor/Claude style) */}
+      {/* Center: Command Palette trigger */}
       <button
         type="button"
         onClick={onOpenPalette}
-        className="group flex items-center gap-3 px-3 h-7 w-72 max-w-[40vw] rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+        className="group flex items-center gap-3 px-3 h-7 w-72 max-w-[36vw] rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
         title="Mở bảng lệnh nhanh (Ctrl+K)"
       >
         <Search className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]" />
@@ -82,8 +92,34 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </kbd>
       </button>
 
-      {/* Right: Theme + Window Controls */}
+      {/* Right: Update + Theme + Window Controls */}
       <div className="flex items-center h-full -mr-3">
+        <button
+          type="button"
+          onClick={onClickUpdate}
+          title={
+            hasUpdate
+              ? `Có phiên bản mới v${updateInfo?.latestVersion} — bấm để tự động tải và cập nhật ngay`
+              : `Kiểm tra cập nhật ứng dụng (hiện tại v${displayVersion})`
+          }
+          className={`h-7 px-2.5 mr-1.5 rounded-full text-[11.5px] font-semibold flex items-center gap-1.5 transition-all cursor-pointer border ${
+            hasUpdate
+              ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-400/50 shadow-[0_0_12px_rgba(16,185,129,0.28)]'
+              : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border)]'
+          }`}
+        >
+          {hasUpdate && (
+            <span className="relative flex h-2 w-2 shrink-0">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
+            </span>
+          )}
+          <DownloadCloud className="w-3.5 h-3.5 shrink-0" />
+          <span className="whitespace-nowrap">
+            {hasUpdate ? `Cập nhật v${updateInfo?.latestVersion}` : 'Cập nhật'}
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenThemeSettings}

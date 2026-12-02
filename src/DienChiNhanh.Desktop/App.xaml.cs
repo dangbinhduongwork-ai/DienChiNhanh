@@ -105,8 +105,8 @@ public partial class App : Application
             LogUnhandledError(ex);
             dbState.IsConnected = false;
             dbState.ConnectionError = string.Equals(initialDbSettings.ConnectionMode, "ApiServer", StringComparison.OrdinalIgnoreCase)
-                ? $"Không thể kết nối API Server ({initialDbSettings.ApiBaseUrl}): {ex.Message}"
-                : $"Không thể kết nối SQL Server ({initialDbSettings.Server} / {initialDbSettings.Database}): {ex.Message}";
+                ? $"Không thể kết nối API Server: {ex.Message}"
+                : $"Không thể kết nối máy chủ SQL Server: {ex.Message}";
         }
         finally
         {

@@ -169,7 +169,7 @@ api.MapGet("/health", [AllowAnonymous] async (DynamicAppDbContextFactory dbFacto
     return Results.Ok(new
     {
         ok = true,
-        version = "4.1.0",
+        version = "4.2.0",
         server = settings.Server,
         database = settings.Database,
         dbConnected,
@@ -415,6 +415,20 @@ api.MapPatch("/meters/{meterId:int}/active", [Authorize(Policy = "MeterOps")] as
     return Results.Ok(new { ok = true });
 });
 
+api.MapDelete("/meters/{meterId:int}", [Authorize(Policy = "MeterOps")] async (
+    int meterId,
+    HttpContext ctx,
+    CustomerMeterService customerService,
+    AuditService auditService,
+    IBranchRealtimeNotifier notifier) =>
+{
+    var actor = JwtTokenService.ExtractActor(ctx.User);
+    var deleted = await customerService.DeleteMeterAsync(meterId);
+    await auditService.LogAsync(actor.Username, actor.FullName, actor.RoleLabel, "Meter.Delete", "Meter", deleted.MeterSerialNumber, deleted.Message);
+    await notifier.NotifyChangedAsync("customers", deleted.Message, actor.Username);
+    return Results.Ok(deleted);
+});
+
 api.MapPost("/meters/replace", [Authorize(Policy = "MeterOps")] async (
     ReplaceMeterRequest req,
     HttpContext ctx,
@@ -590,6 +604,16 @@ api.MapPost("/ai/ask", [Authorize] (
     AiQueryRequest req,
     AiAssistantService aiService) =>
     aiService.AskAsync(req));
+
+api.MapPost("/ai/models", [Authorize] (
+    AiModelsRequest req,
+    AiAssistantService aiService) =>
+    aiService.FetchAvailableModelsAsync(req));
+
+api.MapPost("/ai/test", [Authorize] (
+    AiConnectionTestRequest req,
+    AiAssistantService aiService) =>
+    aiService.TestConnectionAsync(req));
 
 api.MapPost("/ai/ocr-meter", [Authorize(Policy = "MeterOps")] (
     MeterOcrRequest req,

@@ -1,9 +1,11 @@
 using System.Security.Cryptography;
+using System.Text.Json;
+using DienChiNhanh.Data.Models;
 
 namespace DienChiNhanh.Data;
 
 /// <summary>
-/// Tiện ích so sánh phiên bản phát hành (SemVer) và đối chiếu mã băm SHA-256 khi tải bản cập nhật.
+/// Tiện ích so sánh phiên bản phát hành (SemVer), phân tích GitHub Releases và đối chiếu SHA-256.
 /// </summary>
 public static class UpdateVersionHelper
 {
@@ -79,4 +81,139 @@ public static class UpdateVersionHelper
 
         return result;
     }
+
+    public static AppVersionCheckResult ParseGitHubReleaseJson(
+        string json,
+        string currentVersion,
+        string fallbackReleasesUrl)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        var tagName = root.TryGetProperty("tag_name", out var tagProp) ? tagProp.GetString() : currentVersion;
+        var htmlUrl = root.TryGetProperty("html_url", out var urlProp) ? urlProp.GetString() : fallbackReleasesUrl;
+        var releaseName = root.TryGetProperty("name", out var nameProp) ? nameProp.GetString() : tagName;
+        var releaseNotes = root.TryGetProperty("body", out var bodyProp) ? bodyProp.GetString() : null;
+        var publishedAt = root.TryGetProperty("published_at", out var pubProp) ? pubProp.GetString() : null;
+
+        string? setupUrl = null;
+        string? setupName = null;
+        long? setupSize = null;
+
+        string? desktopExeUrl = null;
+        string? desktopExeName = null;
+        long? desktopExeSize = null;
+
+        string? fallbackExeUrl = null;
+        string? fallbackExeName = null;
+        long? fallbackExeSize = null;
+
+        string? checksumUrl = null;
+
+        if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var asset in assets.EnumerateArray())
+            {
+                var name = asset.TryGetProperty("name", out var n) ? n.GetString() ?? string.Empty : string.Empty;
+                var dl = asset.TryGetProperty("browser_download_url", out var u) ? u.GetString() : null;
+                long? size = asset.TryGetProperty("size", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var parsedSize)
+                    ? parsedSize
+                    : null;
+
+                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dl))
+                {
+                    continue;
+                }
+
+                if (name.Contains("Setup", StringComparison.OrdinalIgnoreCase) &&
+                    name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    setupUrl = dl;
+                    setupName = name;
+                    setupSize = size;
+                }
+                else if (name.Equals("DienChiNhanh.Desktop.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    desktopExeUrl = dl;
+                    desktopExeName = name;
+                    desktopExeSize = size;
+                }
+                else if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                         !name.Contains("Api", StringComparison.OrdinalIgnoreCase) &&
+                         fallbackExeUrl is null)
+                {
+                    fallbackExeUrl = dl;
+                    fallbackExeName = name;
+                    fallbackExeSize = size;
+                }
+                else if (name.Contains("SHA256", StringComparison.OrdinalIgnoreCase))
+                {
+                    checksumUrl = dl;
+                }
+            }
+        }
+
+        var latestNormalized = string.IsNullOrWhiteSpace(tagName) ? currentVersion : tagName.Trim();
+        var hasUpdate = CompareVersions(currentVersion, latestNormalized);
+
+        var downloadUrl = setupUrl ?? desktopExeUrl ?? fallbackExeUrl;
+        var downloadName = setupName ?? desktopExeName ?? fallbackExeName;
+        var downloadSize = setupUrl is not null
+            ? setupSize
+            : desktopExeUrl is not null
+                ? desktopExeSize
+                : fallbackExeSize;
+
+        return new AppVersionCheckResult(
+            CurrentVersion: currentVersion,
+            LatestVersion: latestNormalized.TrimStart('v', 'V'),
+            HasUpdate: hasUpdate,
+            ReleaseUrl: htmlUrl ?? fallbackReleasesUrl,
+            ReleaseName: releaseName,
+            ReleaseNotes: releaseNotes,
+            DownloadUrl: downloadUrl,
+            DownloadAssetName: downloadName,
+            ChecksumUrl: checksumUrl,
+            PublishedAt: publishedAt,
+            DownloadSizeBytes: downloadSize);
+    }
+
+    public static string BuildSelfUpdatePowerShellScript() =>
+        """
+        param(
+            [Parameter(Mandatory = $true)][int]$ProcessId,
+            [Parameter(Mandatory = $true)][string]$SourcePath,
+            [Parameter(Mandatory = $true)][string]$TargetPath
+        )
+
+        $ErrorActionPreference = 'Stop'
+
+        for ($i = 0; $i -lt 120; $i++) {
+            $proc = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+            if (-not $proc) {
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+
+        $copied = $false
+        for ($retry = 0; $retry -lt 25; $retry++) {
+            try {
+                Copy-Item -LiteralPath $SourcePath -Destination $TargetPath -Force
+                $copied = $true
+                break
+            }
+            catch {
+                Start-Sleep -Milliseconds 400
+            }
+        }
+
+        $launchPath = if ($copied) { $TargetPath } else { $SourcePath }
+        $workDir = Split-Path -Parent $launchPath
+        Start-Process -FilePath $launchPath -WorkingDirectory $workDir
+
+        if ($copied) {
+            Remove-Item -LiteralPath $SourcePath -Force -ErrorAction SilentlyContinue
+        }
+        """;
 }
