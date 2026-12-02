@@ -1,0 +1,246 @@
+# Nhật ký Tiến độ Triển khai – Điện Chi Nhánh
+
+## Mốc M0 – Phân tích và Thiết kế
+- **Trạng thái:** Hoàn thành
+- **Quyết định kỹ thuật:**
+  - Dùng ngôn ngữ tiếng Việt cho toàn bộ giao diện, thông báo lỗi, tài liệu phân tích/thiết kế; dùng tiếng Anh nhất quán cho tên lớp, thuộc tính, phương thức và test.
+  - Ghi rõ giả định mô phỏng (không phỏng vấn chi nhánh thực tế; thuế 10% lưu theo basis points `1000/10000`; làm tròn `MidpointRounding.AwayFromZero`; một phiên bản biểu giá áp dụng trọn kỳ).
+  - Thiết kế đầy đủ 9 thực thể (`Customer`, `Meter`, `BillingPeriod`, `MeterReading`, `TariffVersion`, `TariffTier`, `Invoice`, `InvoiceLine`, `Payment`) với khóa duy nhất và snapshot bất biến trên `Invoice` / `InvoiceLine`.
+- **Tệp đã tạo:**
+  - `docs/phan-tich.md`
+  - `docs/thiet-ke.md`
+- **Kiểm tra môi trường đầu phiên:**
+  - Lệnh: `dotnet --list-sdks`, `dotnet new list wpf`, `dotnet tool list -g`
+  - Kết quả: Máy có SDK `10.0.404` và `11.0.100`; mẫu `wpf` khả dụng; global `dotnet-ef` đang là `8.0.24` (sẽ cài local tool `dotnet-ef` nhánh `10.*` cùng `global.json` ở M1).
+- **Bước tiếp theo:** Thực hiện M1 – Ghim SDK 10.0.404, tạo `DienChiNhanh.sln`, 4 project (`Core`, `Data`, `Desktop`, `Tests`), viết `TariffCalculator` và chạy unit test toàn bộ bảng chuẩn.
+
+---
+
+## Mốc M1 – Lõi có thể kiểm chứng
+- **Trạng thái:** Hoàn thành
+- **Quyết định kỹ thuật:**
+  - Tạo `global.json` ghim `.NET SDK 10.0.404` (`rollForward: latestFeature`) và cài local tool `dotnet-ef` phiên bản `10.0.15` để đồng bộ nhánh EF Core 10.0.15 (`Microsoft.EntityFrameworkCore.Sqlite`, `Microsoft.EntityFrameworkCore.Design`).
+  - Khởi tạo `DienChiNhanh.sln` (định dạng `.sln`) gồm 4 project: `DienChiNhanh.Core` (`net10.0`), `DienChiNhanh.Data` (`net10.0`), `DienChiNhanh.Desktop` (`net10.0-windows`, WPF + `CommunityToolkit.Mvvm` 8.4.2 + `Microsoft.Extensions.DependencyInjection`), `DienChiNhanh.Tests` (`net10.0`, xUnit).
+  - `TariffCalculator.Calculate(int, TariffSpec)` là hàm thuần duy nhất, bỏ dòng 0 kWh, tính thuế một lần trên tổng trước thuế theo `MidpointRounding.AwayFromZero`.
+- **Lệnh đã chạy và kết quả thực tế:**
+  - `dotnet --version` → `10.0.404`
+  - `dotnet tool install dotnet-ef --version 10.*` → Đã cài `dotnet-ef 10.0.15` vào `dotnet-tools.json`.
+  - `dotnet build DienChiNhanh.sln` → `Build succeeded. 0 Warning(s), 0 Error(s)`.
+  - `dotnet test DienChiNhanh.sln` → `Passed! - Failed: 0, Passed: 22, Skipped: 0, Total: 22` (gồm 9 ca `[Theory]` bảng chuẩn, kiểm tra chi tiết 125 kWh & 0 kWh, biểu giá lỗi, tiêu thụ âm và làm tròn `0,5`/`2,5` đồng).
+- **Bước tiếp theo:** Thực hiện M2 – Hoàn thiện `AppDbContext`, chạy `dotnet ef migrations add InitialCreate`, viết `DatabaseInitializer` (seed biểu giá `01/01/2026` và `KH001` chưa có hóa đơn), viết `ReadingService` + `InvoiceService`, nối 2 màn hình WPF lõi (`Ghi điện`, `Hóa đơn & thu tiền`) và chạy test tích hợp SQLite thật.
+
+---
+
+## Mốc M2 – Một luồng chạy xuyên suốt
+- **Trạng thái:** Hoàn thành
+- **Quyết định kỹ thuật:**
+  - Đường dẫn SQLite mặc định: `%LOCALAPPDATA%\DienChiNhanh\dien-chi-nhanh.db` (khởi tạo tự động ở lần chạy đầu qua `DatabaseInitializer.InitializeAsync`).
+  - Migration `InitialCreate` lưu trong `src/DienChiNhanh.Data/Migrations`. Seed đúng một lần: biểu giá `01/01/2026` (`"Giá minh họa dùng cho đồ án"`, VAT `10%`), kỳ `01/2026` và 3 hộ (`KH001`, `KH002`, `KH003`) **chưa có chỉ số và hóa đơn** để demo `KH001`.
+  - Mỗi thao tác service mở `AppDbContext` ngắn hạn qua `IDbContextFactory<AppDbContext>`. `InvoiceService.IssueAsync` chạy trong một transaction: ghi snapshot `Invoice` + `InvoiceLine` và khóa `MeterReading.Status = Issued`.
+  - Màn hình `Ghi điện` và `Hóa đơn & thu tiền` dùng `CommunityToolkit.Mvvm`, hiển thị chỉ số cũ chỉ đọc bên cạnh ô chỉ số mới và kWh tính tức thời, chặn nhấn đôi khi `IsBusy = true`, yêu cầu xác nhận trước khi phát hành.
+- **Lệnh đã chạy và kết quả thực tế:**
+  - `dotnet ef migrations add InitialCreate --project src/DienChiNhanh.Data --startup-project src/DienChiNhanh.Data --output-dir Migrations` → Tạo migration thành công.
+  - `dotnet build DienChiNhanh.sln` → `Build succeeded. 0 Warning(s), 0 Error(s)`.
+  - `dotnet test DienChiNhanh.sln --no-build` → `Passed! - Failed: 0, Passed: 26, Skipped: 0, Total: 26` (gồm 22 unit test M1 + 4 test tích hợp SQLite thật M2 cho luồng `KH001`, phát hành trùng, rollback khi lỗi trước commit và seed idempotent).
+  - Lệnh chạy app trên Windows: `dotnet run --project src/DienChiNhanh.Desktop`
+- **Bước tiếp theo:** Thực hiện M3 – Viết `CustomerMeterService`, `TariffService`, `PaymentService`, `ReportService`; hoàn thiện 3 màn hình WPF còn lại + nút Thu tiền & Xem/In A4 (`PrintDialog`); bổ sung test tích hợp đầy đủ các ca biên.
+
+---
+
+## Mốc M3 – Hoàn thiện nghiệp vụ
+- **Trạng thái:** Hoàn thành
+- **Quyết định kỹ thuật:**
+  - Bổ sung 4 use case service: `CustomerMeterService` (tìm kiếm, thêm/sửa, chặn trùng mã/sê-ri, ngừng sử dụng thay xóa), `TariffService` (tạo/sửa phiên bản biểu giá đầu tháng, khóa sửa khi đã có hóa đơn tham chiếu), `PaymentService` (thu đủ một lần kể cả `0 đ`, chặn thu trùng), `ReportService` (tổng hợp kWh, phải thu, đã thu, còn nợ và bộ lọc trạng thái).
+  - Hoàn thiện cả 5 màn hình WPF (`Khách hàng & công tơ`, `Ghi điện`, `Biểu giá`, `Hóa đơn & thu tiền`, `Báo cáo`) và cửa sổ xem trước/in khổ A4 `InvoicePrintPreviewWindow` dùng `FlowDocument` + `PrintDialog`.
+- **Lệnh đã chạy và kết quả thực tế:**
+  - `dotnet build DienChiNhanh.sln` → `Build succeeded. 0 Warning(s), 0 Error(s)`.
+  - `dotnet test DienChiNhanh.sln --no-build` → `Passed! - Failed: 0, Passed: 31, Skipped: 0, Total: 31` (22 unit test lõi tính tiền + 4 test tích hợp phát hành/snapshot/rollback + 5 test tích hợp thiếu kỳ, thiếu giá, thu trùng & 0 đ, đổi tên/biểu giá sau phát hành + 2 kỳ liên tiếp, báo cáo & ngừng sử dụng).
+- **Bước tiếp theo:** Thực hiện M4 – Chạy restore/build/test cấu hình Release, publish `win-x64` self-contained vào `artifacts/publish`, soạn `README.md`, `docs/demo.md`, `docs/nghiem-thu.md` và tổng kết bàn giao.
+
+---
+
+## Mốc M4 – Bàn giao và Nghiệm thu
+- **Trạng thái:** Hoàn thành (tự động build/test/publish đạt; thao tác GUI & in A4 tương tác được liệt kê rõ trong `docs/nghiem-thu.md` để kiểm tra thủ công trên Windows)
+- **Lệnh đã chạy và kết quả thực tế:**
+  - `dotnet restore DienChiNhanh.sln` → Thành công (exit code `0`)
+  - `dotnet build DienChiNhanh.sln -c Release --no-restore` → `Build succeeded. 0 Warning(s), 0 Error(s)`
+  - `dotnet test DienChiNhanh.sln -c Release --no-build --verbosity normal` → `Passed! - Failed: 0, Passed: 31, Skipped: 0, Total: 31` (`5,1757 s`)
+  - `dotnet publish src/DienChiNhanh.Desktop/DienChiNhanh.Desktop.csproj -c Release -r win-x64 --self-contained true -o artifacts/publish` → Thành công, tạo `artifacts/publish/DienChiNhanh.Desktop.exe` (`162.304` bytes)
+- **Tệp bàn giao đã tạo:**
+  - `README.md`
+  - `docs/demo.md` (kịch bản 5 phút, dàn ý 8 slide, phân công nhóm 4–6 người)
+  - `docs/nghiem-thu.md` (truy vết yêu cầu → màn hình → test → kết quả + checklist thủ công Windows)
+- **Bước tiếp theo:** Nhóm sinh viên chạy kiểm tra thủ công trực tiếp trên Windows theo 6 mục trong `docs/nghiem-thu.md` trước buổi bảo vệ.
+
+---
+
+## Sửa lỗi giao diện sau M4 – Màu chữ menu bên trái trùng nền
+- **Vấn đề thực tế:** Khi chạy trên Windows, 5 nút điều hướng bên trái (trên nền `#0F172A`) không thấy chữ do implicit `<Style TargetType="TextBlock">` trong `App.xaml` đặt `Foreground="#0F172A"`, ghi đè `Foreground` của `TextBlock` sinh tự động bên trong `Button` (và ảnh hưởng tương tự tới `PrimaryButtonStyle`).
+- **Cách khắc phục:**
+  - Chuyển `Foreground="#0F172A"` và `FontSize="13"` lên `<Window>` trong [MainWindow.xaml](file:///e:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/MainWindow.xaml), bỏ implicit `<Style TargetType="TextBlock">` ở [App.xaml](file:///e:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/App.xaml) để chữ bên trong mọi `Button` kế thừa đúng `Foreground` của `Button`.
+  - Bổ sung `ControlTemplate` cho `PrimaryButtonStyle`, `SecondaryButtonStyle` và `NavButtonStyle` (nền `#0F172A`, chữ `#F1F5F9`, hover `#1E293B`, mục đang chọn `#1D4ED8` + chữ trắng qua `EqualityMultiConverter`).
+- **Lệnh đã chạy và kết quả thực tế:**
+  - `dotnet build DienChiNhanh.sln -c Release` → `Build succeeded. 0 Warning(s), 0 Error(s)`
+  - `dotnet test DienChiNhanh.sln -c Release --no-build` → `Passed! - Failed: 0, Passed: 31, Skipped: 0, Total: 31`
+  - `dotnet publish src/DienChiNhanh.Desktop/DienChiNhanh.Desktop.csproj -c Release -r win-x64 --self-contained true -o artifacts/publish` → Cập nhật thành công `artifacts/publish/DienChiNhanh.Desktop.exe` (`162.304` bytes).
+
+
+---
+
+## Nâng cấp giao diện Lựa chọn B – WPF + WebView2 + React/Tailwind CSS & Single-File `.exe`
+- **Trạng thái:** Hoàn thành
+- **Quyết định kỹ thuật:**
+  - Giữ nguyên toàn bộ `DienChiNhanh.Core`, `DienChiNhanh.Data`, `DienChiNhanh.Tests` (SQLite, nghiệp vụ, snapshot, in A4 `InvoicePrintPreviewWindow`) và thay lớp vỏ hiển thị bằng kiến trúc **WPF + Microsoft Edge WebView2 (`1.0.*`) + React 19 / TypeScript / Tailwind CSS v4** đóng gói tĩnh một tệp (`vite-plugin-singlefile`) nhúng trực tiếp làm `EmbeddedResource` (`DienChiNhanh.Desktop.Assets.webui.index.html`) bên trong tệp `.exe`.
+  - Giao diện được thiết kế theo phong cách app hiện đại (Claude Desktop / Cursor): cửa sổ frameless (`WindowChrome`) có custom title bar kéo thả, nút thu gọn sidebar, `Ctrl+K` Command Palette, chuyển đổi Dark / Light Mode đồng bộ DWM Windows, bảng số liệu tabular-nums, toast notification và modal xác nhận thao tác.
+  - Cầu nối JSON-RPC (`WebBridgeHandler` + `NativeWindowHelper`) giao tiếp qua `WebMessageReceived` / `PostWebMessageAsJson` và phục vụ tài nguyên nội bộ qua `https://app.dienchinhanh.local/*` (không mở cổng HTTP cục bộ).
+  - Thêm biểu tượng ứng dụng `src/DienChiNhanh.Desktop/Assets/app.ico`, metadata sản phẩm trong `DienChiNhanh.Desktop.csproj`, xử lý ngoại lệ toàn cục ghi vào `%LOCALAPPDATA%\DienChiNhanh\logs\app.log`, và kịch bản đóng gói `build-exe.ps1` xuất duy nhất 1 tệp `artifacts/publish/DienChiNhanh.Desktop.exe` (`PublishSingleFile=true`, `IncludeNativeLibrariesForSelfExtract=true`, `EnableCompressionInSingleFile=true`).
+- **Lệnh đã chạy và kết quả thực tế:**
+  - `powershell -ExecutionPolicy Bypass -File ".\build-exe.ps1"` (bao gồm `tsc -b && vite build`, `dotnet build DienChiNhanh.sln -c Release`, `dotnet test DienChiNhanh.sln -c Release --no-build --verbosity normal`, và `dotnet publish ... -p:PublishSingleFile=true`)
+    - WebUI: `../DienChiNhanh.Desktop/Assets/webui/index.html` (`358.21 kB`, `gzip: 97.31 kB`)
+    - Build: `Build succeeded. 0 Warning(s), 0 Error(s)`
+    - Test: `Total tests: 31, Passed: 31` (`2.9441 Seconds`)
+    - Publish: Duy nhất `artifacts/publish/DienChiNhanh.Desktop.exe` (`68.851.002` bytes)
+  - Khởi động thử `artifacts/publish/DienChiNhanh.Desktop.exe`: `ALIVE=True`, tạo được `MainWindowHandle` với tiêu đề `Điện Chi Nhánh – Quản lý & Tính tiền điện (Mô phỏng)` và không phát sinh lỗi trong `app.log`.
+
+
+---
+
+## Chuyển đổi cơ sở dữ liệu sang Microsoft SQL Server
+- **Trạng thái:** Hoàn thành
+- **Quyết định kỹ thuật:**
+  - Thay `Microsoft.EntityFrameworkCore.Sqlite` bằng `Microsoft.EntityFrameworkCore.SqlServer` (`10.*`) trong `DienChiNhanh.Data.csproj`.
+  - Tạo `DatabaseConfig` và `DynamicAppDbContextFactory` hỗ trợ nạp cấu hình theo thứ tự: biến môi trường `DIENCHINHANH_CONNECTION_STRING` → `%LOCALAPPDATA%\DienChiNhanh\db-config.json` → `appsettings.json` → mặc định `Server=.;Database=DienChiNhanh;Trusted_Connection=True;TrustServerCertificate=True;`.
+  - Không bật `EnableRetryOnFailure()` vì `InvoiceService` và `PaymentService` dùng transaction tường minh (`BeginTransactionAsync`).
+  - Xóa migration SQLite cũ, tạo lại migration SQL Server (`20261202014200_InitialCreate.cs`) và xuất tập lệnh idempotent `docs/sql-server-schema.sql`.
+  - Chuyển `SqliteTestScope` thành `SqlServerTestScope` tạo DB tạm `DienChiNhanh_Test_*` trên SQL Server thật và dọn sạch bằng `EnsureDeletedAsync()` + `SqlConnection.ClearAllPools()`.
+  - Bổ sung modal **Cấu hình SQL Server** (`DbSettingsModal.tsx` + RPC `db.getSettings`, `db.testConnection`, `db.saveSettings`) ngay trong ứng dụng để đổi máy chủ (`.\SQLEXPRESS`, `(localdb)\MSSQLLocalDB`, SQL Login) mà không cần biên dịch lại `.exe`.
+- **Lệnh đã chạy và kết quả thực tế:**
+  - `dotnet ef migrations add InitialCreate --project src/DienChiNhanh.Data --startup-project src/DienChiNhanh.Data --output-dir Migrations` → Tạo migration SQL Server thành công (`20261202014200_InitialCreate.cs`).
+  - `dotnet ef migrations script --idempotent ... --output docs/sql-server-schema.sql` → Xuất kịch bản T-SQL thành công.
+  - `powershell -ExecutionPolicy Bypass -File ".\build-exe.ps1"` →
+    - WebUI: `../DienChiNhanh.Desktop/Assets/webui/index.html` (`369.08 kB`, `gzip: 99.18 kB`)
+    - Build: `Build succeeded. 0 Warning(s), 0 Error(s)`
+    - Test (SQL Server thật): `Total tests: 31, Passed: 31` (`4.9408 Seconds`)
+    - Publish: Duy nhất `artifacts/publish/DienChiNhanh.Desktop.exe` (`72.125.683` bytes)
+  - Khởi động thử `DienChiNhanh.Desktop.exe` và đối chiếu trực tiếp bằng `sqlcmd -S localhost -E -d DienChiNhanh`:
+    - Ứng dụng chạy ổn định (`ALIVE=True`, không có lỗi trong `app.log`).
+    - SQL Server tự tạo database `DienChiNhanh` với đủ 10 bảng (9 bảng nghiệp vụ + `__EFMigrationsHistory`), 3 hộ mẫu (`KH001`, `KH002`, `KH003`), 1 biểu giá (`2026-01-01`) và không còn database `DienChiNhanh_Test_*` tồn đọng.
+
+
+---
+
+## Tối ưu kết nối Cloud SQL Server (Azure SQL / Somee / VPS)
+- **Trạng thái:** Hoàn thành
+- **Quyết định kỹ thuật:**
+  - Tăng `ConnectTimeout = 25` trong [DatabaseConfig.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/DatabaseConfig.cs) để tương thích độ trễ đánh thức máy chủ Cloud (Azure SQL Serverless / Somee).
+  - Cập nhật `TestServerConnectionAsync` trong [DatabaseInitializer.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/DatabaseInitializer.cs): kết nối trực tiếp vào CSDL đích trước (không đòi hỏi quyền truy cập `master` trên các dịch vụ Cloud), chỉ lùi về `master` khi gặp mã lỗi `4060` (CSDL chưa tồn tại trên SQL Server tự quản lý).
+  - Bổ sung RPC `db.parseConnectionString` trong [WebBridgeHandler.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/WebBridge/WebBridgeHandler.cs) và ô **Dán nhanh chuỗi kết nối** (`Điền tự động`) trong [DbSettingsModal.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/components/DbSettingsModal.tsx).
+- **Lệnh đã chạy và kết quả thực tế:**
+  - `powershell -ExecutionPolicy Bypass -File ".\build-exe.ps1"` →
+    - WebUI: `../DienChiNhanh.Desktop/Assets/webui/index.html` (`371.17 kB`, `gzip: 99.61 kB`)
+    - Build: `Build succeeded. 0 Warning(s), 0 Error(s)`
+    - Test: `Total tests: 31, Passed: 31` (`4.3409 Seconds`)
+    - Publish: `artifacts/publish/DienChiNhanh.Desktop.exe` (`72.126.326` bytes)
+  - Chạy thử `DienChiNhanh.Desktop.exe`: `ALIVE=True`, `NO_APP_LOG_ERRORS`.
+
+
+---
+
+## Nhúng sẵn cấu hình Cloud SQL Server vào tệp `.exe` (Zero-setup)
+- **Trạng thái:** Hoàn thành
+- **Quyết định kỹ thuật:**
+  - Bổ sung mức dự phòng thứ 4 trong [DatabaseConfig.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/DatabaseConfig.cs): khi máy người dùng chưa có `DIENCHINHANH_CONNECTION_STRING`, `%LOCALAPPDATA%\DienChiNhanh\db-config.json` hay `appsettings.json`, ứng dụng tự đọc tài nguyên nhúng `DienChiNhanh.Desktop.Assets.default-db-config.json` bên trong tệp `.exe`.
+  - Cập nhật [DienChiNhanh.Desktop.csproj](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/DienChiNhanh.Desktop.csproj) và [build-exe.ps1](file:///E:/30.my/DienChiNhanh/build-exe.ps1) để tự động chép cấu hình hiện tại (`DienChiNhanh_Duong.mssql.somee.com / DienChiNhanh_Duong`) vào `src/DienChiNhanh.Desktop/Assets/default-db-config.json` khi build, đồng thời thêm [.gitignore](file:///E:/30.my/DienChiNhanh/.gitignore) tránh lộ thông tin đăng nhập nếu đưa mã nguồn lên Git.
+- **Lệnh đã chạy và kết quả thực tế:**
+  - `powershell -ExecutionPolicy Bypass -File ".\build-exe.ps1"` →
+    - WebUI: `../DienChiNhanh.Desktop/Assets/webui/index.html` (`371.17 kB`)
+    - Build: `Build succeeded. 0 Warning(s), 0 Error(s)`
+    - Test: `Total tests: 31, Passed: 31` (`4.1890 Seconds`)
+    - Publish: `artifacts/publish/DienChiNhanh.Desktop.exe` (`72.126.750` bytes) đã nhúng cấu hình `DienChiNhanh_Duong.mssql.somee.com / DienChiNhanh_Duong`.
+  - Kiểm tra giả lập máy sạch (tạm dời `db-config.json` cục bộ rồi chạy `DienChiNhanh.Desktop.exe`): `ALIVE=True`, `HWND=658024`, tiêu đề `Điện Chi Nhánh – Quản lý & Tính tiền điện (Mô phỏng)`, `LOG_LINES_BEFORE=0 LOG_LINES_AFTER=0` (không phát sinh lỗi kết nối).
+
+
+---
+
+## Giai đoạn 1 – Tổng quan Dashboard, Thao tác hàng loạt, Khởi động tức thì & VietQR A4
+- **Trạng thái:** Hoàn thành
+- **Quyết định kỹ thuật:**
+  - Thêm `DashboardService` + `DashboardDtos` (`GetOverviewAsync`) tổng hợp tiến độ ghi điện, 4 chỉ số KPI, xu hướng 6 kỳ gần nhất, Top 5 hộ tiêu thụ cao nhất và các cảnh báo thông minh (phát hiện tăng sản lượng > 50% so với kỳ trước, hộ chưa ghi, bản nháp chờ phát hành, công nợ chưa thu).
+  - Thêm `InvoiceService.IssueAllDraftsInPeriodAsync` phát hành hàng loạt toàn bộ chỉ số nháp trong kỳ (vẫn giữ mỗi hóa đơn một transaction + snapshot độc lập).
+  - Bổ sung RPC `dashboard.overview`, `invoices.issueAllDrafts`, `reports.exportCsv` (xuất CSV UTF-8 BOM mở trực tiếp trên Excel qua `SaveFileDialog`).
+  - Nâng cấp khởi động tức thì trong [App.xaml.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/App.xaml.cs): hiển thị `MainWindow` ngay lập tức với màn hình chờ mượt và chạy `DatabaseInitializer.InitializeAsync` dưới nền, đẩy sự kiện `db.statusChanged` về WebUI khi hoàn tất.
+  - Bổ sung khối **Thông tin thanh toán chuyển khoản (VietQR minh họa)** kèm ma trận QR vector 21×21 sắc nét (không phụ thuộc Internet) vào [InvoiceDocumentBuilder.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/Printing/InvoiceDocumentBuilder.cs).
+  - Dọn bỏ mã WPF MVVM cũ không còn dùng (`ViewModels/`, `Converters/`, các `Views` cũ trừ `InvoicePrintPreviewWindow`, gói `CommunityToolkit.Mvvm`, `Class1.cs`) và đồng bộ [thiet-ke.md](file:///E:/30.my/DienChiNhanh/docs/thiet-ke.md), [nghiem-thu.md](file:///E:/30.my/DienChiNhanh/docs/nghiem-thu.md).
+- **Lệnh đã chạy và kết quả thực tế:**
+  - `powershell -ExecutionPolicy Bypass -File ".\build-exe.ps1"` →
+    - WebUI: `../DienChiNhanh.Desktop/Assets/webui/index.html` (`393.74 kB`, `gzip: 103.49 kB`)
+    - Build: `Build succeeded. 0 Warning(s), 0 Error(s)`
+    - Test (SQL Server thật): `Total tests: 33, Passed: 33` (`7.2805 Seconds`, gồm 2 test tích hợp mới trong [Stage1FeatureTests.cs](file:///E:/30.my/DienChiNhanh/tests/DienChiNhanh.Tests/Stage1FeatureTests.cs))
+    - Publish: `artifacts/publish/DienChiNhanh.Desktop.exe` (`72.028.876` bytes)
+  - Kiểm tra giả lập máy sạch & khởi động tức thì: `INSTANT_BOOT_MS=4909 ALIVE=True HWND=983672`, `LOG_LINES_BEFORE=0 LOG_LINES_AFTER=0`.
+
+
+---
+
+## Giai đoạn 2 – Phân quyền RBAC, Audit Log, Nhóm Sinh hoạt/Kinh doanh, Đổi công tơ & Nhập CSV
+- **Trạng thái:** Hoàn thành
+- **Quyết định kỹ thuật:**
+  - Bổ sung vào `DienChiNhanh.Core`: `UserRole` (`Admin`, `MeterReader`, `BillingClerk`, `Cashier`), `CustomerType` (`Household`, `Business`), `PaymentMethod` (`Cash`, `BankTransfer`, `EWallet`), `AppUser`, `AuditLog`, `MeterReplacement` và `PasswordHasher` (PBKDF2-SHA256 100.000 vòng + `FixedTimeEquals`).
+  - Tạo migration bổ sung không mất dữ liệu [20261202053036_AddStage2EnterpriseFeatures.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/Migrations/20261202053036_AddStage2EnterpriseFeatures.cs) và cập nhật [sql-server-schema.sql](file:///E:/30.my/DienChiNhanh/docs/sql-server-schema.sql); seed sẵn 4 tài khoản mẫu (`admin`/`admin123`, `ghidien`/`123456`, `hoadon`/`123456`, `thungan`/`123456`).
+  - Nâng cấp nghiệp vụ trong `DienChiNhanh.Data`:
+    - `AuthService` & `AuditService` quản lý đăng nhập, chặn khóa/hạ quyền Admin cuối cùng và lưu vết mọi thao tác.
+    - `CustomerMeterService.ReplaceMeterAsync`: chốt chỉ số cũ, ngừng công tơ cũ, tạo công tơ mới trong 1 transaction và tự động cộng dồn `CarryoverKwh` khi ghi/tính hóa đơn kỳ đổi trên `ReadingService` & `InvoiceService`.
+    - `TariffService` & `InvoiceService`: tách biểu giá theo `(CustomerType, EffectiveFrom)` cho nhóm Sinh hoạt và Kinh doanh.
+    - `ReadingService.ImportDraftReadingsAsync`: nhập chỉ số hàng loạt từ tệp CSV (hỗ trợ dấu `,` và `;`, UTF-8 BOM) kèm báo lỗi chi tiết theo từng dòng.
+    - `PaymentService`: lưu `PaymentMethod` (`Tiền mặt`, `Chuyển khoản VietQR`, `Ví điện tử`) và hiển thị trên phiếu A4.
+  - Kiểm tra phân quyền RBAC trên cả tầng giao diện (`LoginView`, `AdminView`, `Sidebar`) lẫn tầng RPC C# trong [WebBridgeHandler.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/WebBridge/WebBridgeHandler.cs).
+- **Lệnh đã chạy và kết quả thực tế:**
+  - `dotnet ef migrations add AddStage2EnterpriseFeatures ...` → Tạo migration thành công.
+  - `powershell -ExecutionPolicy Bypass -File ".\build-exe.ps1"` →
+    - WebUI: `../DienChiNhanh.Desktop/Assets/webui/index.html` (`438.07 kB`, `gzip: 111.75 kB`)
+    - Build: `Build succeeded. 0 Warning(s), 0 Error(s)`
+    - Test (SQL Server thật): `Total tests: 38, Passed: 38` (`6.7551 Seconds`, gồm 5 test tích hợp mới trong [Stage2FeatureTests.cs](file:///E:/30.my/DienChiNhanh/tests/DienChiNhanh.Tests/Stage2FeatureTests.cs))
+    - Publish: `artifacts/publish/DienChiNhanh.Desktop.exe` (`72.071.286` bytes, nhúng sẵn cấu hình Somee)
+  - Khởi động thử trên máy sạch (không có `db-config.json` cục bộ, áp migration Giai đoạn 2 trực tiếp lên Somee `DienChiNhanh_Duong`): `INSTANT_MS=5113 ALIVE=True HWND=656372`, `LOG_LINES_BEFORE=0 LOG_LINES_AFTER=0`.
+
+- **2026-12-02 (Hoàn tất Giai đoạn 3 – Chống ghi đè RowVersion, Web API JWT + SignalR, Chế độ kép Client & Cổng tra cứu `/portal`):**
+  - **1. Kiểm soát xung đột đồng thời (`RowVersion`):**
+    - Bổ sung cột `byte[] RowVersion` (`.IsRowVersion()`) cho `Customer`, `MeterReading` và `TariffVersion` trong [AppDbContext.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/AppDbContext.cs); tạo [RowVersionHelper.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/RowVersionHelper.cs) và cập nhật [CustomerMeterService.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/Services/CustomerMeterService.cs), [ReadingService.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/Services/ReadingService.cs), [TariffService.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/Services/TariffService.cs) chặn lưu đè bản ghi cũ với thông báo lỗi rõ ràng.
+    - Sinh EF Core migration `20261202054702_AddStage3ConcurrencyRowVersion` và cập nhật kịch bản idempotent [sql-server-schema.sql](file:///E:/30.my/DienChiNhanh/docs/sql-server-schema.sql).
+  - **2. Máy chủ Web API, JWT Bearer, SignalR & Cổng tra cứu khách hàng:**
+    - Tạo mới dự án [DienChiNhanh.Api.csproj](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Api/DienChiNhanh.Api.csproj) (thêm vào [DienChiNhanh.sln](file:///E:/30.my/DienChiNhanh/DienChiNhanh.sln)) gồm [JwtTokenService.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Api/Security/JwtTokenService.cs), [BranchHub.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Api/Hubs/BranchHub.cs) (`/hubs/branch`), [PortalHtml.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Api/PortalHtml.cs) và [Program.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Api/Program.cs): toàn bộ REST endpoint tương ứng `WebBridgeHandler`, phân quyền RBAC + Audit Log, trả HTTP `409 Conflict` khi đụng `RowVersion`, đẩy sự kiện `BranchDataChanged` thời gian thực qua SignalR, cung cấp tra cứu hóa đơn công khai `GET /api/public/lookup` và trang web `/portal`.
+  - **3. Desktop & WebUI chạy song song 2 chế độ (`DirectSql` / `ApiServer`):**
+    - Mở rộng `DatabaseConnectionSettings` trong [DatabaseConfig.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/DatabaseConfig.cs) thêm `ConnectionMode` (`DirectSql` mặc định, tương thích ngược `db-config.json` cũ) và `ApiBaseUrl`.
+    - Bổ sung [BranchApiClient.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/ApiClient/BranchApiClient.cs) (`Microsoft.AspNetCore.SignalR.Client`), cập nhật [App.xaml.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/App.xaml.cs) và [WebBridgeHandler.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/WebBridge/WebBridgeHandler.cs) hỗ trợ chọn chế độ không lưu mật khẩu SQL trên máy trạm và tự đồng bộ khi nhận `data.changed`.
+    - Cập nhật WebUI ([DbSettingsModal.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/components/DbSettingsModal.tsx), [Sidebar.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/components/Sidebar.tsx), [App.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/App.tsx), [CustomersView.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/views/CustomersView.tsx), [ReadingsView.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/views/ReadingsView.tsx), [TariffsView.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/views/TariffsView.tsx)) và tạo [build-api.ps1](file:///E:/30.my/DienChiNhanh/build-api.ps1).
+  - **4. Kiểm thử & nghiệm thu Giai đoạn 3:**
+    - Bổ sung 5 kiểm thử Giai đoạn 3 trong [Stage3ApiAndConcurrencyTests.cs](file:///E:/30.my/DienChiNhanh/tests/DienChiNhanh.Tests/Stage3ApiAndConcurrencyTests.cs) (`RowVersion` customer/reading, JWT+RBAC 401/403, HTTP 409 + Public Lookup + `/portal`, SignalR `BranchDataChanged`).
+    - Chạy `build-exe.ps1` và `build-api.ps1`:
+      - WebUI: `../DienChiNhanh.Desktop/Assets/webui/index.html` (`442.55 kB`, `gzip: 112.77 kB`)
+      - Build: `Build succeeded. 0 Warning(s), 0 Error(s)`
+      - Test (SQL Server thật): `Total tests: 43, Passed: 43` (`6.8813 Seconds`)
+      - Publish Desktop: `artifacts/publish/DienChiNhanh.Desktop.exe` (`72.334.224` bytes, nhúng sẵn cấu hình Somee)
+      - Publish API: `artifacts/publish-api/DienChiNhanh.Api.exe` (`57.060.441` bytes)
+    - Kiểm thử thực tế (`smoke test`):
+      - Desktop `.exe` khởi động trên máy sạch và tự áp đủ 3 migration (`InitialCreate`, `AddStage2EnterpriseFeatures`, `AddStage3ConcurrencyRowVersion`) lên Somee `DienChiNhanh_Duong`: `INSTANT_MS=4630 ALIVE=True HWND=657054`, `LOG_LINES_BEFORE=0 LOG_LINES_AFTER=0`.
+      - API `.exe` chạy độc lập tại cổng thử nghiệm: `GET /api/health` -> `OK=True DB_CONNECTED=True VERSION=3.0.0 SERVER=. DB=DienChiNhanh`, `GET /portal` -> `200`.
+
+- **2026-12-02 (Hoàn tất Giai đoạn 4 – v4.0.0: Trợ lý AI Insights, OCR Công tơ, Cập nhật GitHub Releases + SHA-256, CI/CD & Đẩy lên GitHub):**
+  - **1. Tầng dữ liệu AI, OCR & VersionHelper:**
+    - Tạo [Stage4Dtos.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/Models/Stage4Dtos.cs), [GeminiApiHelper.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/Services/GeminiApiHelper.cs), [AiAssistantService.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/Services/AiAssistantService.cs) (7 intent tiếng Việt tự nhiên chạy SQL Server trực tiếp + tùy chọn Gemini API grounded), [MeterOcrService.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/Services/MeterOcrService.cs) (Gemini Vision / Offline Heuristic + phát hiện bất thường `< OldIndex`, tăng `> 2,5x`, `< 80%`) và [UpdateVersionHelper.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Data/UpdateVersionHelper.cs) (SemVer + `SHA256SUMS.txt`).
+  - **2. Web API & Desktop `v4.0.0`:**
+    - Nâng phiên bản `4.0.0` cho [DienChiNhanh.Api.csproj](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Api/DienChiNhanh.Api.csproj) và [DienChiNhanh.Desktop.csproj](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/DienChiNhanh.Desktop.csproj); bổ sung `/api/ai/ask` và `/api/ai/ocr-meter` trong [Program.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Api/Program.cs).
+    - Tạo [AiSettingsStore.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/Services/AiSettingsStore.cs), [AppUpdateService.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/Services/AppUpdateService.cs), cập nhật [BranchApiClient.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/ApiClient/BranchApiClient.cs), [App.xaml.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/App.xaml.cs) và [WebBridgeHandler.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/WebBridge/WebBridgeHandler.cs).
+  - **3. Giao diện WebUI & Bộ công cụ CI/CD Phát hành:**
+    - Thêm [AiAssistantView.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/views/AiAssistantView.tsx) (`07 · Trợ lý AI Insights`, `Ctrl+7`), [UpdateModal.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/components/UpdateModal.tsx), tích hợp nút **Quét ảnh AI** tại [ReadingsView.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/views/ReadingsView.tsx), cập nhật [Sidebar.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/components/Sidebar.tsx), [CommandPalette.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/components/CommandPalette.tsx) và [App.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/App.tsx).
+    - Tạo [.github/workflows/ci-release.yml](file:///E:/30.my/DienChiNhanh/.github/workflows/ci-release.yml), [build-release.ps1](file:///E:/30.my/DienChiNhanh/build-release.ps1) và [phat-hanh.md](file:///E:/30.my/DienChiNhanh/docs/phat-hanh.md); đồng bộ [thiet-ke.md](file:///E:/30.my/DienChiNhanh/docs/thiet-ke.md), [nghiem-thu.md](file:///E:/30.my/DienChiNhanh/docs/nghiem-thu.md) và [README.md](file:///E:/30.my/DienChiNhanh/README.md).
+  - **4. Kiểm thử, đóng gói & smoke test `v4.0.0`:**
+    - Bổ sung 6 test Giai đoạn 4 trong [Stage4AiAndUpdateTests.cs](file:///E:/30.my/DienChiNhanh/tests/DienChiNhanh.Tests/Stage4AiAndUpdateTests.cs).
+    - Chạy `build-release.ps1`:
+      - WebUI: `../DienChiNhanh.Desktop/Assets/webui/index.html` (`466.96 kB`, `gzip: 117.67 kB`)
+      - Build: `Build succeeded. 0 Warning(s), 0 Error(s)`
+      - Test (SQL Server thật): `Total tests: 49, Passed: 49` (`7.1169 Seconds`)
+      - Release `artifacts/release/`: `DienChiNhanh.Desktop.exe` (`72.373.095` bytes, SHA-256 `d19d852b5bdb0fc2971bdd3d8349e009ecae06c3cf13c14e9d7997d0d3b88e94`), `DienChiNhanh.Api.exe` (`57.086.266` bytes, SHA-256 `6c4f4ce5c224c46861c352910071eea67c09de3ed5f9b33f03f62289b2cf663d`), `SHA256SUMS.txt`.
+    - Smoke test `v4.0.0`:
+      - `DienChiNhanh.Desktop.exe`: `INSTANT_MS=4539 ALIVE=True HWND=23594970 LOG_BEFORE=0 LOG_AFTER=0`.
+      - `DienChiNhanh.Api.exe`: `OK=True DB_CONNECTED=True VERSION=4.0.0 PORTAL_STATUS=200`.

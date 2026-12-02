@@ -1,0 +1,841 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Search,
+  RefreshCw,
+  FileCheck2,
+  Banknote,
+  Printer,
+  CheckCircle2,
+  Clock,
+  FileText,
+  Loader2,
+  Layers,
+  X,
+} from 'lucide-react';
+import { invoke } from '../lib/bridge';
+import {
+  formatDateOnly,
+  formatDateTime,
+  formatNumber,
+  formatPeriod,
+  formatVatPercent,
+  formatVnd,
+} from '../lib/format';
+import {
+  BatchIssueResultDto,
+  InvoiceDetailDto,
+  InvoiceFocusNav,
+  InvoiceListFilter,
+  InvoiceListItemDto,
+  InvoicePreviewDto,
+  PaymentMethod,
+  PaymentResultDto,
+  ToastItem,
+  UserRole,
+} from '../lib/types';
+import { PeriodPicker } from '../components/PeriodPicker';
+import { ConfirmModal } from '../components/ConfirmModal';
+
+interface InvoicesViewProps {
+  userRole: UserRole;
+  focusNav: InvoiceFocusNav | null;
+  onClearFocusNav: () => void;
+  onToast: (toast: Omit<ToastItem, 'id'>) => void;
+}
+
+const FILTERS: { key: InvoiceListFilter; label: string }[] = [
+  { key: 'All', label: 'Tất cả' },
+  { key: 'DraftOnly', label: 'Chờ phát hành' },
+  { key: 'UnpaidOnly', label: 'Chưa thu' },
+  { key: 'PaidOnly', label: 'Đã thu' },
+];
+
+const PAYMENT_METHODS: { key: PaymentMethod; label: string }[] = [
+  { key: 'Cash', label: 'Tiền mặt tại quầy' },
+  { key: 'BankTransfer', label: 'Chuyển khoản VietQR' },
+  { key: 'EWallet', label: 'Ví điện tử' },
+];
+
+function formatPaymentMethodText(method: PaymentMethod | null | undefined): string {
+  switch (method) {
+    case 'BankTransfer':
+      return 'Chuyển khoản VietQR';
+    case 'EWallet':
+      return 'Ví điện tử';
+    default:
+      return 'Tiền mặt';
+  }
+}
+
+export const InvoicesView: React.FC<InvoicesViewProps> = ({
+  userRole,
+  focusNav,
+  onClearFocusNav,
+  onToast,
+}) => {
+  const canIssueRole = userRole === 'Admin' || userRole === 'BillingClerk';
+  const canCollectRole = userRole === 'Admin' || userRole === 'Cashier';
+
+  const [year, setYear] = useState(focusNav?.year ?? 2026);
+  const [month, setMonth] = useState(focusNav?.month ?? 1);
+  const [filter, setFilter] = useState<InvoiceListFilter>('All');
+  const [searchText, setSearchText] = useState('');
+
+  const [items, setItems] = useState<InvoiceListItemDto[]>([]);
+  const [selectedReadingId, setSelectedReadingId] = useState<number | null>(
+    focusNav?.readingId ?? null,
+  );
+  const [previewDoc, setPreviewDoc] = useState<InvoicePreviewDto | null>(null);
+  const [issuedDoc, setIssuedDoc] = useState<InvoiceDetailDto | null>(null);
+  const [docError, setDocError] = useState<string | null>(null);
+
+  const [loadingList, setLoadingList] = useState(false);
+  const [loadingDoc, setLoadingDoc] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [confirmMode, setConfirmMode] = useState<'issue' | 'pay' | 'issueAll' | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
+  const [paymentNote, setPaymentNote] = useState('');
+
+  const selectedItem = useMemo(
+    () => items.find((x) => x.readingId === selectedReadingId) ?? null,
+    [items, selectedReadingId],
+  );
+
+  const draftCount = useMemo(
+    () => items.filter((x) => x.invoiceId === null).length,
+    [items],
+  );
+
+  const loadDocument = useCallback(async (item: InvoiceListItemDto | null) => {
+    setPreviewDoc(null);
+    setIssuedDoc(null);
+    setDocError(null);
+    if (!item) return;
+
+    setLoadingDoc(true);
+    try {
+      if (item.invoiceId !== null) {
+        const detail = await invoke<InvoiceDetailDto | null>('invoices.detail', {
+          invoiceId: item.invoiceId,
+        });
+        setIssuedDoc(detail);
+      } else {
+        const preview = await invoke<InvoicePreviewDto>('invoices.preview', {
+          readingId: item.readingId,
+        });
+        setPreviewDoc(preview);
+      }
+    } catch (err) {
+      setDocError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingDoc(false);
+    }
+  }, []);
+
+  const loadList = useCallback(
+    async (
+      targetYear: number,
+      targetMonth: number,
+      targetFilter: InvoiceListFilter,
+      keepReadingId?: number | null,
+    ) => {
+      setLoadingList(true);
+      try {
+        const list = await invoke<InvoiceListItemDto[]>('invoices.list', {
+          year: targetYear,
+          month: targetMonth,
+          searchText,
+          filter: targetFilter,
+        });
+        setItems(list);
+        const targetId =
+          keepReadingId !== undefined ? keepReadingId : selectedReadingId;
+        const found =
+          (targetId ? list.find((i) => i.readingId === targetId) : null) ??
+          list[0] ??
+          null;
+        setSelectedReadingId(found?.readingId ?? null);
+        await loadDocument(found);
+      } catch (err) {
+        onToast({
+          kind: 'error',
+          title: 'Lỗi tải danh sách hóa đơn',
+          message: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setLoadingList(false);
+      }
+    },
+    [searchText, selectedReadingId, loadDocument, onToast],
+  );
+
+  useEffect(() => {
+    if (focusNav) {
+      setYear(focusNav.year);
+      setMonth(focusNav.month);
+      setFilter('All');
+      void loadList(focusNav.year, focusNav.month, 'All', focusNav.readingId);
+      onClearFocusNav();
+      return;
+    }
+    void loadList(year, month, filter, undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusNav, year, month, filter]);
+
+  const handleSelectRow = (row: InvoiceListItemDto) => {
+    setSelectedReadingId(row.readingId);
+    void loadDocument(row);
+  };
+
+  const handleIssue = async () => {
+    if (!canIssueRole || !selectedItem || selectedItem.invoiceId !== null || actionBusy) return;
+    setActionBusy(true);
+    try {
+      const issued = await invoke<InvoiceDetailDto>('invoices.issue', {
+        readingId: selectedItem.readingId,
+      });
+      setConfirmMode(null);
+      onToast({
+        kind: 'success',
+        message: `Đã phát hành thành công hóa đơn ${issued.invoiceNumber} (${formatVnd(issued.totalVnd)}).`,
+      });
+      await loadList(year, month, filter, selectedItem.readingId);
+    } catch (err) {
+      onToast({
+        kind: 'error',
+        title: 'Không thể phát hành hóa đơn',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCollectPayment = async () => {
+    if (!canCollectRole || !selectedItem?.invoiceId || selectedItem.isPaid || actionBusy) return;
+    setActionBusy(true);
+    try {
+      const payment = await invoke<PaymentResultDto>('payments.recordFull', {
+        invoiceId: selectedItem.invoiceId,
+        paymentMethod,
+        note: paymentNote.trim(),
+      });
+      setConfirmMode(null);
+      setPaymentNote('');
+      onToast({
+        kind: 'success',
+        message: `Đã thu đủ ${formatVnd(payment.amountVnd)} cho phiếu ${payment.invoiceNumber}.`,
+      });
+      await loadList(year, month, filter, selectedItem.readingId);
+    } catch (err) {
+      onToast({
+        kind: 'error',
+        title: 'Lỗi thu tiền',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handlePrintNative = async () => {
+    if (!issuedDoc) return;
+    try {
+      await invoke('invoices.printNative', { invoiceId: issuedDoc.invoiceId });
+    } catch (err) {
+      onToast({
+        kind: 'error',
+        title: 'Không thể mở cửa sổ in A4',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleIssueAllDrafts = async () => {
+    if (!canIssueRole || actionBusy) return;
+    setActionBusy(true);
+    try {
+      const res = await invoke<BatchIssueResultDto>('invoices.issueAllDrafts', {
+        year,
+        month,
+      });
+      setConfirmMode(null);
+      if (res.issuedCount > 0) {
+        onToast({
+          kind: 'success',
+          title: `Phát hành hàng loạt kỳ ${formatPeriod(year, month)}`,
+          message: `Đã phát hành ${res.issuedCount} hóa đơn (tổng ${formatVnd(res.totalIssuedVnd)}).${res.failedCount > 0 ? ` Có ${res.failedCount} bản nháp chưa đủ điều kiện.` : ''}`,
+        });
+      } else {
+        onToast({
+          kind: 'error',
+          title: 'Không phát hành được bản nháp nào',
+          message: res.errors[0] || `Không có bản nháp hợp lệ trong kỳ ${formatPeriod(year, month)}.`,
+        });
+      }
+      await loadList(year, month, filter, selectedReadingId);
+    } catch (err) {
+      onToast({
+        kind: 'error',
+        title: 'Lỗi phát hành hàng loạt',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const activeTotalText = issuedDoc
+    ? formatVnd(issuedDoc.totalVnd)
+    : previewDoc
+      ? formatVnd(previewDoc.calculation.totalVnd)
+      : '0 đ';
+
+  const activeCarryover = issuedDoc
+    ? issuedDoc.carryoverKwh
+    : previewDoc?.carryoverKwh ?? 0;
+
+  const activeCustomerType = issuedDoc
+    ? issuedDoc.customerTypeSnapshot
+    : previewDoc?.customerType ?? 'Household';
+
+  return (
+    <div className="h-full flex flex-col gap-3.5 animate-fade-in">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-[17px] font-semibold tracking-tight text-[var(--text-primary)]">
+            4. Hóa đơn &amp; thu tiền
+          </h1>
+          <p className="text-[12px] text-[var(--text-muted)]">
+            Xem trước bảng tính bậc thang, phát hành hóa đơn snapshot bất biến, thu tiền đa hình thức và in phiếu A4.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <PeriodPicker
+            year={year}
+            month={month}
+            onChange={(y, m) => {
+              setYear(y);
+              setMonth(m);
+            }}
+          />
+          {canIssueRole && draftCount > 0 && (
+            <button
+              type="button"
+              disabled={actionBusy || loadingList}
+              onClick={() => setConfirmMode('issueAll')}
+              className="h-8 px-3 rounded-lg text-[12.5px] font-semibold flex items-center gap-1.5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white cursor-pointer disabled:opacity-50"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Phát hành tất cả nháp ({draftCount})
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={loadingList}
+            onClick={() => void loadList(year, month, filter, selectedReadingId)}
+            className="h-8 px-3 rounded-lg text-[12.5px] font-medium flex items-center gap-1.5 bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] border border-[var(--border)] cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingList ? 'animate-spin' : ''}`} />
+            Tải lại
+          </button>
+        </div>
+      </div>
+
+      {/* Filter & Search Bar */}
+      <div className="flex flex-wrap items-center gap-2.5">
+        <div className="inline-flex p-0.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border)]">
+          {FILTERS.map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              onClick={() => setFilter(f.key)}
+              className={`px-3 h-7 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
+                filter === f.key
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void loadList(year, month, filter, selectedReadingId);
+          }}
+          className="relative flex-1 min-w-[200px] max-w-[320px]"
+        >
+          <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Tìm số phiếu, mã hộ, tên..."
+            className="w-full h-8 pl-8.5 pr-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border)] focus:border-[var(--accent)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+          />
+        </form>
+      </div>
+
+      {/* Split Workspace */}
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+        {/* Left List */}
+        <div className="lg:col-span-5 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+          <div className="overflow-y-auto flex-1 divide-y divide-[var(--border)]">
+            {items.length === 0 ? (
+              <div className="py-16 px-4 text-center text-[12.5px] text-[var(--text-muted)]">
+                {loadingList
+                  ? 'Đang tải danh sách...'
+                  : `Chưa có bản ghi chỉ số nào ở kỳ ${formatPeriod(year, month)}. Hãy ghi chỉ số ở mục 2 trước.`}
+              </div>
+            ) : (
+              items.map((row) => {
+                const selected = row.readingId === selectedReadingId;
+                return (
+                  <button
+                    key={row.readingId}
+                    type="button"
+                    onClick={() => handleSelectRow(row)}
+                    className={`w-full text-left p-3.5 transition-colors cursor-pointer ${
+                      selected ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-[12px] font-bold text-[var(--accent-text)]">
+                          {row.customerCode}
+                        </span>
+                        <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                          {row.customerName}
+                        </span>
+                        {row.customerType === 'Business' && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 shrink-0">
+                            KD
+                          </span>
+                        )}
+                      </div>
+                      {row.invoiceId === null ? (
+                        <span className="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--warning-soft)] text-[var(--warning-text)]">
+                          Chờ phát hành
+                        </span>
+                      ) : row.isPaid ? (
+                        <span className="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--success-soft)] text-[var(--success-text)]">
+                          Đã thu
+                        </span>
+                      ) : (
+                        <span className="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--danger-soft)] text-[var(--danger-text)]">
+                          Chưa thu
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="mt-1.5 flex items-center justify-between text-[12px] text-[var(--text-muted)] tabular-nums">
+                      <span className="font-mono">
+                        {row.invoiceNumber ?? 'Bản nháp chỉ số'} · {formatNumber(row.consumptionKwh)} kWh
+                      </span>
+                      <span className="font-mono font-semibold text-[var(--text-primary)]">
+                        {row.totalVnd !== null ? formatVnd(row.totalVnd) : 'Xem trước'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Right Invoice Document Sheet */}
+        <div className="lg:col-span-7 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+          {loadingDoc ? (
+            <div className="flex-1 flex items-center justify-center gap-2 text-[var(--text-muted)]">
+              <Loader2 className="w-4 h-4 animate-spin" /> Đang tải chi tiết hóa đơn...
+            </div>
+          ) : docError ? (
+            <div className="flex-1 flex items-center justify-center p-6">
+              <div className="max-w-md p-4 rounded-xl bg-[var(--danger-soft)] border border-[var(--danger)]/30 text-[13px] text-[var(--danger-text)]">
+                {docError}
+              </div>
+            </div>
+          ) : !issuedDoc && !previewDoc ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-[var(--text-muted)] gap-2">
+              <FileText className="w-8 h-8 opacity-40" />
+              <span>Chọn một bản ghi ở danh sách bên trái để xem trước hoặc thao tác hóa đơn.</span>
+            </div>
+          ) : (
+            <>
+              <div className="flex-1 overflow-y-auto p-5 space-y-4 selectable">
+                {/* Document Header */}
+                <div className="flex flex-wrap items-start justify-between gap-3 pb-3.5 border-b border-[var(--border)]">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+                        {issuedDoc
+                          ? `PHIẾU TIỀN ĐIỆN MÔ PHỎNG · ${issuedDoc.invoiceNumber}`
+                          : 'XEM TRƯỚC HÓA ĐƠN (CHƯA PHÁT HÀNH)'}
+                      </span>
+                      <span
+                        className={`text-[10.5px] font-medium px-2 py-0.5 rounded ${
+                          activeCustomerType === 'Business'
+                            ? 'bg-amber-500/15 text-amber-400'
+                            : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {activeCustomerType === 'Business' ? 'Kinh doanh' : 'Sinh hoạt'}
+                      </span>
+                    </div>
+                    <h2 className="mt-1 text-[16px] font-bold text-[var(--text-primary)]">
+                      {issuedDoc
+                        ? `${issuedDoc.customerCodeSnapshot} – ${issuedDoc.customerNameSnapshot}`
+                        : `${previewDoc!.customerCode} – ${previewDoc!.customerName}`}
+                    </h2>
+                    <p className="text-[12px] text-[var(--text-secondary)]">
+                      Địa chỉ:{' '}
+                      {issuedDoc
+                        ? issuedDoc.customerAddressSnapshot
+                        : previewDoc!.customerAddress}
+                    </p>
+                  </div>
+
+                  <div>
+                    {issuedDoc ? (
+                      issuedDoc.isPaid ? (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-semibold bg-[var(--success-soft)] text-[var(--success-text)]">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Đã thu đủ
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-semibold bg-[var(--danger-soft)] text-[var(--danger-text)]">
+                          <Clock className="w-3.5 h-3.5" />
+                          Chưa thu tiền
+                        </span>
+                      )
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-semibold bg-[var(--warning-soft)] text-[var(--warning-text)]">
+                        Bản nháp
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Metadata Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)]">
+                    <div className="text-[11px] text-[var(--text-muted)]">Công tơ / Kỳ</div>
+                    <div className="mt-0.5 text-[12.5px] font-mono font-medium text-[var(--text-primary)]">
+                      {issuedDoc ? issuedDoc.meterSerialSnapshot : previewDoc!.meterSerialNumber}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      Kỳ {formatPeriod(year, month)}
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)]">
+                    <div className="text-[11px] text-[var(--text-muted)]">Chỉ số cũ → mới</div>
+                    <div className="mt-0.5 text-[13px] font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                      {formatNumber(issuedDoc ? issuedDoc.oldIndex : previewDoc!.oldIndex)} →{' '}
+                      {formatNumber(issuedDoc ? issuedDoc.newIndex : previewDoc!.newIndex)}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {activeCarryover > 0 ? `+${formatNumber(activeCarryover)} kWh cũ` : 'kWh'}
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)]">
+                    <div className="text-[11px] text-[var(--text-muted)]">Sản lượng tiêu thụ</div>
+                    <div className="mt-0.5 text-[14px] font-mono font-bold tabular-nums text-[var(--accent-text)]">
+                      {formatNumber(
+                        issuedDoc ? issuedDoc.consumptionKwh : previewDoc!.consumptionKwh,
+                      )}{' '}
+                      kWh
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)]">
+                    <div className="text-[11px] text-[var(--text-muted)]">Biểu giá áp dụng</div>
+                    <div className="mt-0.5 text-[12px] font-medium text-[var(--text-primary)] truncate">
+                      {issuedDoc ? issuedDoc.tariffSourceSnapshot : previewDoc!.tariffSourceLabel}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {issuedDoc
+                        ? `Chốt ${formatDateTime(issuedDoc.issuedAt)}`
+                        : `Từ ${formatDateOnly(previewDoc!.tariffEffectiveFrom)}`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Tier Breakdown Table */}
+                <div className="rounded-xl border border-[var(--border)] overflow-hidden">
+                  <table className="w-full border-collapse text-left text-[12.5px]">
+                    <thead className="bg-[var(--bg-elevated)] border-b border-[var(--border)] text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                      <tr>
+                        <th className="py-2 px-3">Bậc giá</th>
+                        <th className="py-2 px-3 text-right">Sản lượng (kWh)</th>
+                        <th className="py-2 px-3 text-right">Đơn giá</th>
+                        <th className="py-2 px-3 text-right">Thành tiền</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)] tabular-nums">
+                      {(issuedDoc ? issuedDoc.lines : previewDoc!.calculation.lines).length ===
+                      0 ? (
+                        <tr>
+                          <td
+                            colSpan={4}
+                            className="py-6 text-center text-[var(--text-muted)]"
+                          >
+                            Không phát sinh sản lượng tiêu thụ trong kỳ (0 kWh)
+                          </td>
+                        </tr>
+                      ) : (
+                        (issuedDoc ? issuedDoc.lines : previewDoc!.calculation.lines).map(
+                          (line) => (
+                            <tr key={line.tierOrder}>
+                              <td className="py-2.5 px-3 text-[var(--text-primary)]">
+                                {line.tierDescription}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono text-[var(--text-secondary)]">
+                                {formatNumber(line.kwh)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono text-[var(--text-secondary)]">
+                                {formatVnd(line.unitPriceVnd)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono font-semibold text-[var(--text-primary)]">
+                                {formatVnd(line.lineAmountVnd)}
+                              </td>
+                            </tr>
+                          ),
+                        )
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Totals */}
+                <div className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border)] space-y-2">
+                  <div className="flex items-center justify-between text-[12.5px] text-[var(--text-secondary)]">
+                    <span>Tiền điện trước thuế:</span>
+                    <span className="font-mono tabular-nums font-medium text-[var(--text-primary)]">
+                      {formatVnd(
+                        issuedDoc
+                          ? issuedDoc.subtotalVnd
+                          : previewDoc!.calculation.subtotalVnd,
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[12.5px] text-[var(--text-secondary)]">
+                    <span>
+                      Thuế VAT mô phỏng (
+                      {formatVatPercent(
+                        issuedDoc
+                          ? issuedDoc.vatBasisPoints
+                          : previewDoc!.calculation.vatBasisPoints,
+                      )}
+                      ):
+                    </span>
+                    <span className="font-mono tabular-nums font-medium text-[var(--text-primary)]">
+                      {formatVnd(
+                        issuedDoc
+                          ? issuedDoc.vatAmountVnd
+                          : previewDoc!.calculation.vatAmountVnd,
+                      )}
+                    </span>
+                  </div>
+                  <div className="pt-2 border-t border-[var(--border)] flex items-center justify-between">
+                    <span className="text-[13.5px] font-bold text-[var(--text-primary)]">
+                      TỔNG TIỀN THANH TOÁN:
+                    </span>
+                    <span className="text-[19px] font-mono font-bold tabular-nums text-[var(--accent-text)]">
+                      {activeTotalText}
+                    </span>
+                  </div>
+                </div>
+
+                {issuedDoc?.isPaid && issuedDoc.paidAt && (
+                  <div className="text-[12px] text-[var(--success-text)] space-y-0.5">
+                    <div>
+                      Đã thu đủ {formatVnd(issuedDoc.paidAmountVnd ?? issuedDoc.totalVnd)} ({formatPaymentMethodText(issuedDoc.paymentMethod)}) lúc{' '}
+                      {formatDateTime(issuedDoc.paidAt)}.
+                    </div>
+                    {issuedDoc.paymentNote && (
+                      <div className="text-[var(--text-muted)]">Ghi chú: {issuedDoc.paymentNote}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Action Footer */}
+              <div className="px-5 py-3 border-t border-[var(--border)] bg-[var(--bg-elevated)] flex flex-wrap items-center justify-end gap-2">
+                {canIssueRole && previewDoc && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => setConfirmMode('issue')}
+                    className="h-9 px-4 rounded-lg text-[12.5px] font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                  >
+                    <FileCheck2 className="w-4 h-4" />
+                    Phát hành hóa đơn
+                  </button>
+                )}
+
+                {canCollectRole && issuedDoc && !issuedDoc.isPaid && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => {
+                      setPaymentMethod('Cash');
+                      setPaymentNote('');
+                      setConfirmMode('pay');
+                    }}
+                    className="h-9 px-4 rounded-lg text-[12.5px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                  >
+                    <Banknote className="w-4 h-4" />
+                    Thu tiền đủ
+                  </button>
+                )}
+
+                {issuedDoc && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => void handlePrintNative()}
+                    className="h-9 px-3.5 rounded-lg text-[12.5px] font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-strong)] flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                  >
+                    <Printer className="w-4 h-4" />
+                    Xem &amp; In phiếu A4
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      <ConfirmModal
+        open={confirmMode === 'issue'}
+        title="Xác nhận phát hành hóa đơn"
+        message={
+          selectedItem
+            ? `Phát hành hóa đơn cho hộ ${selectedItem.customerCode} (${selectedItem.customerName}) kỳ ${formatPeriod(year, month)} với tổng tiền ${activeTotalText}?\n\nSau khi phát hành, chỉ số kỳ này sẽ bị khóa.`
+            : ''
+        }
+        confirmLabel="Phát hành hóa đơn"
+        busy={actionBusy}
+        onConfirm={() => void handleIssue()}
+        onCancel={() => setConfirmMode(null)}
+      />
+
+      {/* Custom Payment Collection Modal */}
+      {confirmMode === 'pay' && selectedItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !actionBusy) setConfirmMode(null);
+          }}
+        >
+          <div className="animate-modal-in w-full max-w-[440px] rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[var(--shadow-modal)] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Banknote className="w-4.5 h-4.5 text-[var(--success-text)]" />
+                <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                  Xác nhận thu tiền hóa đơn
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setConfirmMode(null)}
+                className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5">
+              <div className="p-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)] flex items-center justify-between">
+                <div>
+                  <div className="text-[12px] text-[var(--text-muted)]">
+                    {selectedItem.invoiceNumber} · {selectedItem.customerCode}
+                  </div>
+                  <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                    {selectedItem.customerName}
+                  </div>
+                </div>
+                <div className="text-[18px] font-mono font-bold text-[var(--success-text)]">
+                  {activeTotalText}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1.5">
+                  Hình thức thanh toán
+                </label>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {PAYMENT_METHODS.map((pm) => (
+                    <button
+                      key={pm.key}
+                      type="button"
+                      onClick={() => setPaymentMethod(pm.key)}
+                      className={`h-9 px-3 rounded-lg text-[12.5px] font-medium text-left border transition-colors cursor-pointer ${
+                        paymentMethod === pm.key
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent)]/50'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {pm.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
+                  Ghi chú thu ngân (không bắt buộc)
+                </label>
+                <input
+                  type="text"
+                  value={paymentNote}
+                  onChange={(e) => setPaymentNote(e.target.value)}
+                  placeholder="VD: Thu tại quầy / Mã giao dịch CK..."
+                  className="w-full h-8.5 px-2.5 rounded-lg bg-[var(--bg-input)] border border-[var(--border)] focus:border-[var(--accent)] text-[12.5px] text-[var(--text-primary)] outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-[var(--bg-elevated)] border-t border-[var(--border)] flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setConfirmMode(null)}
+                className="px-3.5 h-8 rounded-lg text-[12.5px] font-medium text-[var(--text-secondary)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => void handleCollectPayment()}
+                className="px-4 h-8 rounded-lg text-[12.5px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {actionBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Xác nhận thu đủ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmModal
+        open={confirmMode === 'issueAll'}
+        title="Xác nhận phát hành hàng loạt"
+        message={`Phát hành hóa đơn cho toàn bộ ${draftCount} chỉ số nháp trong kỳ ${formatPeriod(year, month)}?\n\nMỗi hóa đơn sẽ được chốt số liệu và khóa chỉ số trong giao dịch riêng.`}
+        confirmLabel={`Phát hành ${draftCount} hóa đơn`}
+        busy={actionBusy}
+        onConfirm={() => void handleIssueAllDrafts()}
+        onCancel={() => setConfirmMode(null)}
+      />
+    </div>
+  );
+};

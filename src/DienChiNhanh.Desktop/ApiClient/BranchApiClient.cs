@@ -1,0 +1,389 @@
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using DienChiNhanh.Core.Billing;
+using DienChiNhanh.Core.Entities;
+using DienChiNhanh.Data;
+using DienChiNhanh.Data.Models;
+using Microsoft.AspNetCore.SignalR.Client;
+
+namespace DienChiNhanh.Desktop.ApiClient;
+
+public sealed record BranchDataChangedEvent(
+    string Topic,
+    string Summary,
+    string Actor,
+    DateTime ChangedAtUtc);
+
+public sealed record ApiHealthCheckResult(
+    bool Ok,
+    string Server,
+    string Database,
+    bool DbConnected,
+    string? DbError,
+    string Version);
+
+/// <summary>
+/// Client giao tiếp với DienChiNhanh.Api qua HTTP REST (JWT) và SignalR thời gian thực (/hubs/branch).
+/// </summary>
+public sealed class BranchApiClient : IDisposable, IAsyncDisposable
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(25) };
+    private string _baseUrl = "http://localhost:5088";
+    private string? _jwtToken;
+    private HubConnection? _hubConnection;
+
+    public event Action<BranchDataChangedEvent>? DataChanged;
+
+    public bool IsSignalRConnected => _hubConnection?.State == HubConnectionState.Connected;
+
+    public void ConfigureBaseUrl(string baseUrl)
+    {
+        _baseUrl = string.IsNullOrWhiteSpace(baseUrl)
+            ? "http://localhost:5088"
+            : baseUrl.Trim().TrimEnd('/');
+    }
+
+    public async Task<ApiHealthCheckResult> CheckHealthAsync(
+        string? overrideBaseUrl = null,
+        CancellationToken cancellationToken = default)
+    {
+        var baseUrl = string.IsNullOrWhiteSpace(overrideBaseUrl)
+            ? _baseUrl
+            : overrideBaseUrl.Trim().TrimEnd('/');
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/health");
+            using var res = await _http.SendAsync(req, cancellationToken);
+            if (!res.IsSuccessStatusCode)
+            {
+                throw new DomainValidationException(
+                    $"Máy chủ API trả về mã lỗi HTTP {(int)res.StatusCode}.",
+                    "apiBaseUrl");
+            }
+
+            var data = await res.Content.ReadFromJsonAsync<ApiHealthCheckResult>(JsonOptions, cancellationToken)
+                ?? throw new DomainValidationException("Phản hồi kiểm tra sức khỏe API không hợp lệ.", "apiBaseUrl");
+
+            if (!data.DbConnected)
+            {
+                throw new DomainValidationException(
+                    $"Máy chủ API đã chạy nhưng chưa kết nối được SQL Server: {data.DbError ?? "Không rõ nguyên nhân"}",
+                    "apiBaseUrl");
+            }
+
+            return data;
+        }
+        catch (DomainValidationException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new DomainValidationException($"Không thể kết nối tới API Server ({baseUrl}): {ex.Message}", "apiBaseUrl");
+        }
+    }
+
+    public async Task<UserDto> LoginAsync(string username, string password, CancellationToken cancellationToken = default)
+    {
+        var loginRes = await SendJsonAsync<LoginResponsePayload>(
+            HttpMethod.Post,
+            "/api/auth/login",
+            new { username, password },
+            requireAuth: false,
+            cancellationToken);
+
+        _jwtToken = loginRes.Token;
+        await ConnectSignalRAsync(cancellationToken);
+        return loginRes.User;
+    }
+
+    public async Task LogoutAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(_jwtToken))
+            {
+                await SendJsonAsync<JsonElement>(HttpMethod.Post, "/api/auth/logout", new { }, requireAuth: true, cancellationToken);
+            }
+        }
+        catch
+        {
+            // Bỏ qua lỗi mạng khi đăng xuất.
+        }
+        finally
+        {
+            await DisconnectSignalRAsync();
+            _jwtToken = null;
+        }
+    }
+
+    public async Task ClearSessionAsync()
+    {
+        await DisconnectSignalRAsync();
+        _jwtToken = null;
+    }
+
+    public Task<List<UserDto>> GetUsersAsync() =>
+        SendJsonAsync<List<UserDto>>(HttpMethod.Get, "/api/users");
+
+    public Task<UserDto> SaveUserAsync(SaveUserRequest req) =>
+        SendJsonAsync<UserDto>(HttpMethod.Post, "/api/users", req);
+
+    public Task SetUserActiveAsync(int userId, bool isActive) =>
+        SendJsonAsync<JsonElement>(HttpMethod.Patch, $"/api/users/{userId}/active", new { isActive });
+
+    public Task<List<AuditLogDto>> GetAuditLogsAsync(string? searchText, string? action, int limit) =>
+        SendJsonAsync<List<AuditLogDto>>(
+            HttpMethod.Get,
+            $"/api/audit?searchText={Uri.EscapeDataString(searchText ?? string.Empty)}&action={Uri.EscapeDataString(action ?? string.Empty)}&limit={limit}");
+
+    public Task<DashboardOverviewDto> GetDashboardOverviewAsync(int year, int month) =>
+        SendJsonAsync<DashboardOverviewDto>(HttpMethod.Get, $"/api/dashboard?year={year}&month={month}");
+
+    public Task<List<CustomerMeterDto>> SearchCustomersAsync(string? searchText, bool activeOnly) =>
+        SendJsonAsync<List<CustomerMeterDto>>(
+            HttpMethod.Get,
+            $"/api/customers?searchText={Uri.EscapeDataString(searchText ?? string.Empty)}&activeOnly={activeOnly}");
+
+    public Task<CustomerMeterDto> SaveCustomerAsync(SaveCustomerMeterRequest req) =>
+        SendJsonAsync<CustomerMeterDto>(HttpMethod.Post, "/api/customers", req);
+
+    public Task SetMeterActiveAsync(int meterId, bool isActive) =>
+        SendJsonAsync<JsonElement>(HttpMethod.Patch, $"/api/meters/{meterId}/active", new { isActive });
+
+    public Task<MeterReplacementDto> ReplaceMeterAsync(ReplaceMeterRequest req) =>
+        SendJsonAsync<MeterReplacementDto>(HttpMethod.Post, "/api/meters/replace", req);
+
+    public Task<List<MeterReplacementDto>> GetReplacementsAsync(int? customerId) =>
+        SendJsonAsync<List<MeterReplacementDto>>(
+            HttpMethod.Get,
+            customerId.HasValue ? $"/api/meters/replacements?customerId={customerId.Value}" : "/api/meters/replacements");
+
+    public Task<List<ReadingEntryDto>> GetReadingsAsync(int year, int month, string? searchText) =>
+        SendJsonAsync<List<ReadingEntryDto>>(
+            HttpMethod.Get,
+            $"/api/readings?year={year}&month={month}&searchText={Uri.EscapeDataString(searchText ?? string.Empty)}");
+
+    public Task<JsonElement> SaveDraftReadingAsync(int meterId, int year, int month, int newIndex, string? expectedRowVersion) =>
+        SendJsonAsync<JsonElement>(
+            HttpMethod.Post,
+            "/api/readings/draft",
+            new { meterId, year, month, newIndex, expectedRowVersion });
+
+    public Task<ReadingImportResultDto> ImportDraftReadingsAsync(int year, int month, IReadOnlyList<ReadingImportRowInput> rows) =>
+        SendJsonAsync<ReadingImportResultDto>(
+            HttpMethod.Post,
+            "/api/readings/import",
+            new { year, month, rows });
+
+    public Task<List<TariffVersionDto>> GetTariffsAsync() =>
+        SendJsonAsync<List<TariffVersionDto>>(HttpMethod.Get, "/api/tariffs");
+
+    public Task<TariffVersionDto> SaveTariffAsync(object req) =>
+        SendJsonAsync<TariffVersionDto>(HttpMethod.Post, "/api/tariffs", req);
+
+    public Task<List<InvoiceListItemDto>> GetInvoicesAsync(int year, int month, string? searchText, InvoiceListFilter filter) =>
+        SendJsonAsync<List<InvoiceListItemDto>>(
+            HttpMethod.Get,
+            $"/api/invoices?year={year}&month={month}&searchText={Uri.EscapeDataString(searchText ?? string.Empty)}&filter={filter}");
+
+    public Task<InvoicePreviewDto> PreviewInvoiceAsync(int readingId) =>
+        SendJsonAsync<InvoicePreviewDto>(HttpMethod.Get, $"/api/invoices/preview/{readingId}");
+
+    public Task<InvoiceDetailDto?> GetInvoiceDetailAsync(int invoiceId) =>
+        SendJsonAsync<InvoiceDetailDto?>(HttpMethod.Get, $"/api/invoices/{invoiceId}");
+
+    public Task<InvoiceDetailDto> IssueInvoiceAsync(int readingId) =>
+        SendJsonAsync<InvoiceDetailDto>(HttpMethod.Post, "/api/invoices/issue", new { readingId });
+
+    public Task<BatchIssueResultDto> IssueAllDraftsAsync(int year, int month) =>
+        SendJsonAsync<BatchIssueResultDto>(HttpMethod.Post, "/api/invoices/issue-all", new { year, month });
+
+    public Task<PaymentResultDto> RecordFullPaymentAsync(int invoiceId, string? note, PaymentMethod paymentMethod) =>
+        SendJsonAsync<PaymentResultDto>(HttpMethod.Post, "/api/payments/record-full", new { invoiceId, note, paymentMethod });
+
+    public Task<PeriodReportDto> GetPeriodReportAsync(int year, int month, PeriodReportFilter filter) =>
+        SendJsonAsync<PeriodReportDto>(
+            HttpMethod.Get,
+            $"/api/reports/period?year={year}&month={month}&filter={filter}");
+
+    public Task<AiQueryResponse> AskAiAsync(AiQueryRequest req) =>
+        SendJsonAsync<AiQueryResponse>(HttpMethod.Post, "/api/ai/ask", req);
+
+    public Task<MeterOcrResult> OcrMeterAsync(MeterOcrRequest req) =>
+        SendJsonAsync<MeterOcrResult>(HttpMethod.Post, "/api/ai/ocr-meter", req);
+
+    private async Task ConnectSignalRAsync(CancellationToken cancellationToken)
+    {
+        await DisconnectSignalRAsync();
+        if (string.IsNullOrEmpty(_jwtToken))
+        {
+            return;
+        }
+
+        try
+        {
+            var hub = new HubConnectionBuilder()
+                .WithUrl($"{_baseUrl}/hubs/branch", options =>
+                {
+                    options.AccessTokenProvider = () => Task.FromResult<string?>(_jwtToken);
+                })
+                .WithAutomaticReconnect()
+                .Build();
+
+            hub.On<BranchDataChangedEvent>("BranchDataChanged", evt =>
+            {
+                DataChanged?.Invoke(evt);
+            });
+
+            await hub.StartAsync(cancellationToken);
+            _hubConnection = hub;
+        }
+        catch
+        {
+            // Không làm gián đoạn đăng nhập nếu SignalR không thể kết nối tức thì.
+        }
+    }
+
+    private async Task DisconnectSignalRAsync()
+    {
+        if (_hubConnection is not null)
+        {
+            var old = _hubConnection;
+            _hubConnection = null;
+            try
+            {
+                await old.StopAsync();
+                await old.DisposeAsync();
+            }
+            catch
+            {
+                // Bỏ qua lỗi khi đóng kết nối SignalR cũ.
+            }
+        }
+    }
+
+    private async Task<TResponse> SendJsonAsync<TResponse>(
+        HttpMethod method,
+        string relativeUrl,
+        object? body = null,
+        bool requireAuth = true,
+        CancellationToken cancellationToken = default)
+    {
+        if (requireAuth && string.IsNullOrEmpty(_jwtToken))
+        {
+            throw new DomainValidationException("Phiên làm việc đã hết hạn hoặc chưa đăng nhập.");
+        }
+
+        using var req = new HttpRequestMessage(method, $"{_baseUrl}{relativeUrl}");
+        if (!string.IsNullOrEmpty(_jwtToken))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _jwtToken);
+        }
+
+        if (body is not null)
+        {
+            var json = JsonSerializer.Serialize(body, JsonOptions);
+            req.Content = new StringContent(json, Encoding.UTF8, "application/json");
+        }
+
+        HttpResponseMessage res;
+        try
+        {
+            res = await _http.SendAsync(req, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            throw new DomainValidationException($"Không thể kết nối tới máy chủ API ({_baseUrl}): {ex.Message}");
+        }
+
+        using (res)
+        {
+            if (res.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                _jwtToken = null;
+                await DisconnectSignalRAsync();
+                var errMsg = await TryReadErrorAsync(res);
+                throw new DomainValidationException(errMsg ?? "Phiên làm việc API đã hết hạn hoặc chưa đăng nhập.");
+            }
+
+            if (!res.IsSuccessStatusCode)
+            {
+                var (err, field) = await TryReadErrorWithFieldAsync(res);
+                throw new DomainValidationException(
+                    err ?? $"Yêu cầu API thất bại (HTTP {(int)res.StatusCode}).",
+                    field);
+            }
+
+            var result = await res.Content.ReadFromJsonAsync<TResponse>(JsonOptions, cancellationToken);
+            return result!;
+        }
+    }
+
+    private static async Task<string?> TryReadErrorAsync(HttpResponseMessage res)
+    {
+        var (err, _) = await TryReadErrorWithFieldAsync(res);
+        return err;
+    }
+
+    private static async Task<(string? Error, string? Field)> TryReadErrorWithFieldAsync(HttpResponseMessage res)
+    {
+        try
+        {
+            var raw = await res.Content.ReadAsStringAsync();
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return (null, null);
+            }
+
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            var err = root.TryGetProperty("error", out var errProp) && errProp.ValueKind == JsonValueKind.String
+                ? errProp.GetString()
+                : null;
+            var field = root.TryGetProperty("field", out var fieldProp) && fieldProp.ValueKind == JsonValueKind.String
+                ? fieldProp.GetString()
+                : null;
+            return (err, field);
+        }
+        catch
+        {
+            return (null, null);
+        }
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            DisconnectSignalRAsync().GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // Bỏ qua lỗi giải phóng đồng bộ.
+        }
+
+        _http.Dispose();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await DisconnectSignalRAsync();
+        _http.Dispose();
+    }
+
+    private sealed record LoginResponsePayload(UserDto User, string Token, DateTime ExpiresAtUtc);
+}

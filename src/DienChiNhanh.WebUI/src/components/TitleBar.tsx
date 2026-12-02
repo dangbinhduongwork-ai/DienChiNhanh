@@ -1,0 +1,126 @@
+import React from 'react';
+import {
+  Zap,
+  Search,
+  Sun,
+  Moon,
+  Minus,
+  Square,
+  Copy,
+  X,
+} from 'lucide-react';
+import { ThemeMode } from '../lib/types';
+import { invoke } from '../lib/bridge';
+
+interface TitleBarProps {
+  theme: ThemeMode;
+  maximized: boolean;
+  onToggleTheme: () => void;
+  onOpenPalette: () => void;
+}
+
+export const TitleBar: React.FC<TitleBarProps> = ({
+  theme,
+  maximized,
+  onToggleTheme,
+  onOpenPalette,
+}) => {
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input, select, [data-no-drag="true"]')) return;
+    void invoke('window.drag').catch(() => {});
+  };
+
+  const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input, select, [data-no-drag="true"]')) return;
+    void invoke('window.toggleMaximize').catch(() => {});
+  };
+
+  return (
+    <header
+      onMouseDown={handleMouseDown}
+      onDoubleClick={handleDoubleClick}
+      className="no-select h-10 shrink-0 flex items-center justify-between px-3 border-b border-[var(--border)] bg-[var(--bg-sidebar)]"
+    >
+      {/* Left: Brand */}
+      <div className="flex items-center gap-2.5 min-w-[200px]">
+        <div className="w-6 h-6 rounded-md bg-gradient-to-br from-blue-500 to-cyan-400 flex items-center justify-center shadow-sm">
+          <Zap className="w-3.5 h-3.5 text-white stroke-[2.2]" />
+        </div>
+        <span className="font-semibold text-[13px] tracking-tight text-[var(--text-primary)]">
+          Điện Chi Nhánh
+        </span>
+        <span className="text-[10.5px] font-medium px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--border)]">
+          Mô phỏng
+        </span>
+      </div>
+
+      {/* Center: Command Palette trigger (Cursor/Claude style) */}
+      <button
+        type="button"
+        onClick={onOpenPalette}
+        className="group flex items-center gap-3 px-3 h-7 w-72 max-w-[40vw] rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+        title="Mở bảng lệnh nhanh (Ctrl+K)"
+      >
+        <Search className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]" />
+        <span className="text-[12px] text-[var(--text-muted)] flex-1 text-left truncate">
+          Tìm nhanh chức năng, lệnh...
+        </span>
+        <kbd className="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border)]">
+          Ctrl+K
+        </kbd>
+      </button>
+
+      {/* Right: Theme + Window Controls */}
+      <div className="flex items-center h-full -mr-3">
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? 'Chuyển giao diện sáng' : 'Chuyển giao diện tối'}
+          className="w-9 h-10 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+        >
+          {theme === 'dark' ? (
+            <Sun className="w-3.5 h-3.5" />
+          ) : (
+            <Moon className="w-3.5 h-3.5" />
+          )}
+        </button>
+
+        <div className="w-px h-4 bg-[var(--border)] mx-1" />
+
+        <button
+          type="button"
+          onClick={() => void invoke('window.minimize').catch(() => {})}
+          title="Thu nhỏ"
+          className="w-11 h-10 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+        >
+          <Minus className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void invoke('window.toggleMaximize').catch(() => {})}
+          title={maximized ? 'Khôi phục kích thước' : 'Phóng to'}
+          className="w-11 h-10 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+        >
+          {maximized ? (
+            <Copy className="w-3 h-3" />
+          ) : (
+            <Square className="w-3 h-3" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void invoke('window.close').catch(() => {})}
+          title="Đóng ứng dụng"
+          className="w-11 h-10 flex items-center justify-center text-[var(--text-secondary)] hover:text-white hover:bg-[#E81123] transition-colors cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    </header>
+  );
+};

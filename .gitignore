@@ -1,0 +1,13 @@
+bin/
+obj/
+artifacts/
+src/DienChiNhanh.WebUI/node_modules/
+src/DienChiNhanh.Desktop/Assets/default-db-config.json
+/appsettings.json
+appsettings.Local.json
+appsettings.Production.json
+db-config.json
+ai-config.json
+*.stage3bak
+*.user
+.vs/

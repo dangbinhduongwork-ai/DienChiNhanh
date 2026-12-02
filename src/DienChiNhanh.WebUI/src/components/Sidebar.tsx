@@ -1,0 +1,327 @@
+import React from 'react';
+import {
+  LayoutDashboard,
+  Users,
+  Gauge,
+  Layers,
+  ReceiptText,
+  BarChart3,
+  ShieldCheck,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Database,
+  Settings2,
+  LogOut,
+  Sparkles,
+  DownloadCloud,
+} from 'lucide-react';
+import { AppInfoDto, TabKey, UserDto, UserRole } from '../lib/types';
+import { formatRoleName } from '../views/AdminView';
+
+export interface NavItemConfig {
+  key: TabKey;
+  step: string;
+  label: string;
+  shortLabel: string;
+  description: string;
+  allowedRoles: UserRole[];
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+export const NAV_ITEMS: NavItemConfig[] = [
+  {
+    key: 'dashboard',
+    step: '00',
+    label: 'Tổng quan chi nhánh',
+    shortLabel: 'Tổng quan',
+    description: 'Biểu đồ 6 kỳ, sản lượng, doanh thu & cảnh báo',
+    allowedRoles: ['Admin', 'MeterReader', 'BillingClerk', 'Cashier'],
+    icon: LayoutDashboard,
+  },
+  {
+    key: 'customers',
+    step: '01',
+    label: 'Khách hàng & công tơ',
+    shortLabel: 'Khách hàng',
+    description: 'Quản lý hộ Sinh hoạt / Kinh doanh & đổi công tơ',
+    allowedRoles: ['Admin', 'MeterReader'],
+    icon: Users,
+  },
+  {
+    key: 'readings',
+    step: '02',
+    label: 'Ghi điện theo kỳ',
+    shortLabel: 'Ghi điện',
+    description: 'Nhập chỉ số mới, cộng dồn & nhập CSV',
+    allowedRoles: ['Admin', 'MeterReader'],
+    icon: Gauge,
+  },
+  {
+    key: 'tariffs',
+    step: '03',
+    label: 'Biểu giá bậc thang',
+    shortLabel: 'Biểu giá',
+    description: 'Thiết lập giá Sinh hoạt / Kinh doanh & VAT',
+    allowedRoles: ['Admin', 'BillingClerk'],
+    icon: Layers,
+  },
+  {
+    key: 'invoices',
+    step: '04',
+    label: 'Hóa đơn & thu tiền',
+    shortLabel: 'Hóa đơn',
+    description: 'Xem trước, phát hành, thu tiền & in A4',
+    allowedRoles: ['Admin', 'BillingClerk', 'Cashier'],
+    icon: ReceiptText,
+  },
+  {
+    key: 'reports',
+    step: '05',
+    label: 'Báo cáo đối chiếu',
+    shortLabel: 'Báo cáo',
+    description: 'Thống kê sản lượng, công nợ & xuất CSV',
+    allowedRoles: ['Admin', 'BillingClerk', 'Cashier'],
+    icon: BarChart3,
+  },
+  {
+    key: 'admin',
+    step: '06',
+    label: 'Tài khoản & Nhật ký',
+    shortLabel: 'Quản trị',
+    description: 'Phân quyền nhân viên & nhật ký thao tác',
+    allowedRoles: ['Admin'],
+    icon: ShieldCheck,
+  },
+  {
+    key: 'ai',
+    step: '07',
+    label: 'Trợ lý AI Insights',
+    shortLabel: 'Trợ lý AI',
+    description: 'Hỏi đáp tiếng Việt tự nhiên & phân tích công nợ',
+    allowedRoles: ['Admin', 'MeterReader', 'BillingClerk', 'Cashier'],
+    icon: Sparkles,
+  },
+];
+
+interface SidebarProps {
+  activeTab: TabKey;
+  collapsed: boolean;
+  appInfo: AppInfoDto | null;
+  currentUser: UserDto | null;
+  onSelectTab: (tab: TabKey) => void;
+  onToggleCollapse: () => void;
+  onOpenDbSettings: () => void;
+  onOpenUpdateModal: () => void;
+  onLogout: () => void;
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  activeTab,
+  collapsed,
+  appInfo,
+  currentUser,
+  onSelectTab,
+  onToggleCollapse,
+  onOpenDbSettings,
+  onOpenUpdateModal,
+  onLogout,
+}) => {
+  const isConnected = appInfo?.connected ?? true;
+  const isInitializing = appInfo?.initializing ?? false;
+  const isApiMode = appInfo?.connectionMode === 'ApiServer';
+  const serverLabel = appInfo
+    ? isApiMode
+      ? appInfo.apiBaseUrl
+      : `${appInfo.server} · ${appInfo.database}`
+    : '. · DienChiNhanh';
+
+  const visibleItems = currentUser
+    ? NAV_ITEMS.filter((item) => item.allowedRoles.includes(currentUser.role))
+    : [];
+
+  return (
+    <aside
+      className={`no-select shrink-0 flex flex-col border-r border-[var(--border)] bg-[var(--bg-sidebar)] transition-[width] duration-150 ${
+        collapsed ? 'w-[64px]' : 'w-[244px]'
+      }`}
+    >
+      {/* Header row */}
+      <div
+        className={`flex items-center px-3 pt-3 pb-2 ${
+          collapsed ? 'justify-center' : 'justify-between'
+        }`}
+      >
+        {!collapsed && (
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] px-1.5">
+            Quy trình nghiệp vụ
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title={collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+          className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+        >
+          {collapsed ? (
+            <PanelLeftOpen className="w-4 h-4" />
+          ) : (
+            <PanelLeftClose className="w-4 h-4" />
+          )}
+        </button>
+      </div>
+
+      {/* Navigation */}
+      <nav className="flex-1 px-2.5 py-1 space-y-1 overflow-y-auto">
+        {visibleItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => onSelectTab(item.key)}
+              title={collapsed ? `${item.step}. ${item.label}` : item.description}
+              className={`w-full group flex items-center gap-2.5 rounded-lg transition-all cursor-pointer ${
+                collapsed ? 'justify-center px-0 py-2.5' : 'px-2.5 py-2'
+              } ${
+                active
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--border-strong)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border border-transparent'
+              }`}
+            >
+              <Icon
+                className={`w-4 h-4 shrink-0 ${
+                  active
+                    ? 'text-[var(--accent-text)]'
+                    : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+                }`}
+              />
+              {!collapsed && (
+                <div className="flex-1 flex items-center justify-between min-w-0">
+                  <span className="text-[13px] font-medium truncate">
+                    {item.label}
+                  </span>
+                  <span
+                    className={`text-[10.5px] font-mono px-1.5 py-0.5 rounded ${
+                      active
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-muted)] bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    {item.step}
+                  </span>
+                </div>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Footer status & User Card */}
+      <div className="p-2.5 border-t border-[var(--border)] space-y-2">
+        {currentUser && !collapsed && (
+          <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)] p-2.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate">
+                {currentUser.fullName}
+              </div>
+              <div className="text-[11px] text-[var(--accent-text)] font-medium truncate">
+                {formatRoleName(currentUser.role)} · @{currentUser.username}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onLogout}
+              title="Đăng xuất"
+              className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)] transition-colors cursor-pointer shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {currentUser && collapsed && (
+          <button
+            type="button"
+            onClick={onLogout}
+            title={`Đăng xuất (${currentUser.fullName})`}
+            className="w-full h-9 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)] transition-colors cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        )}
+
+        {collapsed ? (
+          <button
+            type="button"
+            onClick={onOpenDbSettings}
+            title={`Cấu hình SQL Server (${serverLabel})`}
+            className="w-full h-9 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer relative"
+          >
+            <Database className="w-4 h-4" />
+            <span
+              className={`w-2 h-2 rounded-full absolute top-1.5 right-2.5 ${
+                isInitializing
+                  ? 'bg-amber-400 animate-pulse'
+                  : isConnected
+                    ? 'bg-emerald-500'
+                    : 'bg-rose-500'
+              }`}
+            />
+          </button>
+        ) : (
+          <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border)] p-2.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    isInitializing
+                      ? 'bg-amber-400 animate-pulse'
+                      : isConnected
+                        ? 'bg-emerald-500'
+                        : 'bg-rose-500'
+                  }`}
+                />
+                <span className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                  {isInitializing
+                    ? isApiMode
+                      ? 'Đang kết nối API...'
+                      : 'Đang kết nối SQL...'
+                    : isConnected
+                      ? isApiMode
+                        ? appInfo?.signalRConnected
+                          ? 'API + SignalR'
+                          : 'API Server'
+                        : 'SQL Server'
+                      : isApiMode
+                        ? 'Mất kết nối API'
+                        : 'Mất kết nối SQL'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenUpdateModal}
+                title="Kiểm tra phiên bản mới trên GitHub Releases"
+                className="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--accent-text)] border border-[var(--border)] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <DownloadCloud className="w-3 h-3" />
+                v{appInfo?.version ?? '4.0.0'}
+              </button>
+            </div>
+            <p className="text-[11px] font-mono text-[var(--text-muted)] truncate" title={serverLabel}>
+              {serverLabel}
+            </p>
+            <button
+              type="button"
+              onClick={onOpenDbSettings}
+              className="w-full flex items-center justify-center gap-1.5 h-7 rounded-md text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border)] transition-colors cursor-pointer"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              {isApiMode ? 'Cấu hình kết nối API' : 'Cấu hình kết nối'}
+            </button>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

@@ -1,0 +1,1381 @@
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Windows;
+using DienChiNhanh.Core.Billing;
+using DienChiNhanh.Core.Entities;
+using DienChiNhanh.Data;
+using DienChiNhanh.Data.Models;
+using DienChiNhanh.Data.Services;
+using DienChiNhanh.Desktop.ApiClient;
+using DienChiNhanh.Desktop.Services;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Win32;
+
+namespace DienChiNhanh.Desktop.WebBridge;
+
+/// <summary>
+/// Cầu nối JSON-RPC hai chiều giữa giao diện React/WebView2 và các nghiệp vụ C# trong DienChiNhanh.Data (SQL Server + RBAC + Audit).
+/// </summary>
+public sealed class WebBridgeHandler
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    private readonly DynamicAppDbContextFactory _dbFactory;
+    private readonly DatabaseConnectionState _dbState;
+    private readonly CustomerMeterService _customerService;
+    private readonly ReadingService _readingService;
+    private readonly TariffService _tariffService;
+    private readonly InvoiceService _invoiceService;
+    private readonly PaymentService _paymentService;
+    private readonly ReportService _reportService;
+    private readonly DashboardService _dashboardService;
+    private readonly AuthService _authService;
+    private readonly AuditService _auditService;
+    private readonly AiAssistantService _aiAssistantService;
+    private readonly MeterOcrService _meterOcrService;
+    private readonly AppUpdateService _appUpdateService;
+    private readonly IUserDialogService _dialogService;
+    private readonly BranchApiClient _apiClient;
+
+    private Window? _window;
+    private CoreWebView2? _webView;
+    private UserDto? _currentUser;
+
+    private bool IsApiMode =>
+        string.Equals(_dbFactory.CurrentSettings.ConnectionMode, "ApiServer", StringComparison.OrdinalIgnoreCase);
+
+    public WebBridgeHandler(
+        DynamicAppDbContextFactory dbFactory,
+        DatabaseConnectionState dbState,
+        CustomerMeterService customerService,
+        ReadingService readingService,
+        TariffService tariffService,
+        InvoiceService invoiceService,
+        PaymentService paymentService,
+        ReportService reportService,
+        DashboardService dashboardService,
+        AuthService authService,
+        AuditService auditService,
+        AiAssistantService aiAssistantService,
+        MeterOcrService meterOcrService,
+        AppUpdateService appUpdateService,
+        IUserDialogService dialogService,
+        BranchApiClient apiClient)
+    {
+        _dbFactory = dbFactory;
+        _dbState = dbState;
+        _customerService = customerService;
+        _readingService = readingService;
+        _tariffService = tariffService;
+        _invoiceService = invoiceService;
+        _paymentService = paymentService;
+        _reportService = reportService;
+        _dashboardService = dashboardService;
+        _authService = authService;
+        _auditService = auditService;
+        _aiAssistantService = aiAssistantService;
+        _meterOcrService = meterOcrService;
+        _appUpdateService = appUpdateService;
+        _dialogService = dialogService;
+        _apiClient = apiClient;
+    }
+
+    public void Attach(Window window, CoreWebView2 coreWebView2)
+    {
+        _window = window;
+        _webView = coreWebView2;
+
+        coreWebView2.WebMessageReceived += OnWebMessageReceived;
+        window.StateChanged += OnWindowStateChanged;
+        _apiClient.DataChanged += OnApiDataChanged;
+    }
+
+    public void Detach()
+    {
+        _apiClient.DataChanged -= OnApiDataChanged;
+
+        if (_webView is not null)
+        {
+            _webView.WebMessageReceived -= OnWebMessageReceived;
+        }
+
+        if (_window is not null)
+        {
+            _window.StateChanged -= OnWindowStateChanged;
+        }
+    }
+
+    private void OnApiDataChanged(BranchDataChangedEvent evt)
+    {
+        if (_window is null || _webView is null)
+        {
+            return;
+        }
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            @event = "data.changed",
+            payload = evt
+        }, JsonOptions);
+
+        _ = _window.Dispatcher.InvokeAsync(() =>
+        {
+            if (_webView is not null)
+            {
+                _webView.PostWebMessageAsJson(payload);
+            }
+        });
+    }
+
+    public void NotifyDatabaseStateChanged()
+    {
+        if (_window is null || _webView is null)
+        {
+            return;
+        }
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            @event = "db.statusChanged",
+            info = BuildAppInfo()
+        }, JsonOptions);
+
+        _ = _window.Dispatcher.InvokeAsync(() =>
+        {
+            if (_webView is not null)
+            {
+                _webView.PostWebMessageAsJson(payload);
+            }
+        });
+    }
+
+    private void OnWindowStateChanged(object? sender, EventArgs e)
+    {
+        if (_window is null || _webView is null)
+        {
+            return;
+        }
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            @event = "window.stateChanged",
+            maximized = _window.WindowState == WindowState.Maximized
+        }, JsonOptions);
+
+        _webView.PostWebMessageAsJson(payload);
+    }
+
+    private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        string? requestId = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(e.WebMessageAsJson);
+            var root = doc.RootElement;
+
+            requestId = root.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
+            var method = root.TryGetProperty("method", out var methodProp) ? methodProp.GetString() : null;
+            var hasParams = root.TryGetProperty("params", out var paramsEl);
+            var parameters = hasParams ? paramsEl.Clone() : default;
+
+            if (string.IsNullOrWhiteSpace(method))
+            {
+                await SendErrorAsync(requestId, "Thiếu tên phương thức RPC.", null);
+                return;
+            }
+
+            var result = await DispatchAsync(method, parameters);
+            await SendSuccessAsync(requestId, result);
+        }
+        catch (DomainValidationException ex)
+        {
+            await SendErrorAsync(requestId, ex.Message, ex.FieldName);
+        }
+        catch (Exception ex)
+        {
+            await SendErrorAsync(requestId, ex.Message, null);
+        }
+    }
+
+    private async Task<object?> DispatchAsync(string method, JsonElement p)
+    {
+        switch (method)
+        {
+            case "window.drag":
+                RunOnUiThread(() =>
+                {
+                    if (_window is not null)
+                    {
+                        NativeWindowHelper.BeginDragMove(_window);
+                    }
+                });
+                return new { ok = true };
+
+            case "window.minimize":
+                RunOnUiThread(() =>
+                {
+                    if (_window is not null)
+                    {
+                        _window.WindowState = WindowState.Minimized;
+                    }
+                });
+                return new { ok = true };
+
+            case "window.toggleMaximize":
+                RunOnUiThread(() =>
+                {
+                    if (_window is not null)
+                    {
+                        _window.WindowState = _window.WindowState == WindowState.Maximized
+                            ? WindowState.Normal
+                            : WindowState.Maximized;
+                    }
+                });
+                return new { ok = true };
+
+            case "window.close":
+                RunOnUiThread(() => _window?.Close());
+                return new { ok = true };
+
+            case "window.getState":
+                return new
+                {
+                    maximized = _window?.Dispatcher.Invoke(() => _window.WindowState == WindowState.Maximized) ?? false
+                };
+
+            case "window.setTheme":
+            {
+                var isDark = GetBool(p, "isDark", true);
+                RunOnUiThread(() =>
+                {
+                    if (_window is not null)
+                    {
+                        NativeWindowHelper.ApplyWindowTheme(_window, isDark);
+                        _window.Background = new System.Windows.Media.SolidColorBrush(
+                            isDark
+                                ? System.Windows.Media.Color.FromRgb(13, 13, 15)
+                                : System.Windows.Media.Color.FromRgb(248, 250, 252));
+                    }
+                });
+                return new { ok = true };
+            }
+
+            case "app.getInfo":
+                return BuildAppInfo();
+
+            case "app.openDbFolder":
+            {
+                var dir = DatabaseConfig.GetConfigDirectory();
+                Directory.CreateDirectory(dir);
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = dir,
+                    UseShellExecute = true
+                });
+                return new { ok = true };
+            }
+
+            case "db.getSettings":
+                return _dbFactory.CurrentSettings;
+
+            case "db.testConnection":
+            {
+                var settings = ParseDbSettings(p);
+                if (string.Equals(settings.ConnectionMode, "ApiServer", StringComparison.OrdinalIgnoreCase))
+                {
+                    var health = await _apiClient.CheckHealthAsync(settings.ApiBaseUrl);
+                    return new SqlServerTestResult(
+                        $"DienChiNhanh.Api v{health.Version} ({health.Server} / {health.Database})",
+                        health.DbConnected);
+                }
+
+                return await DatabaseInitializer.TestServerConnectionAsync(settings);
+            }
+
+            case "db.parseConnectionString":
+            {
+                var raw = GetString(p, "connectionString");
+                if (string.IsNullOrWhiteSpace(raw))
+                {
+                    throw new DomainValidationException("Vui lòng dán chuỗi kết nối SQL Server.", "connectionString");
+                }
+
+                try
+                {
+                    return DatabaseConfig.ParseConnectionString(raw.Trim());
+                }
+                catch (ArgumentException ex)
+                {
+                    throw new DomainValidationException($"Chuỗi kết nối không đúng định dạng: {ex.Message}", "connectionString");
+                }
+            }
+
+            case "db.saveSettings":
+            {
+                var settings = ParseDbSettings(p);
+                await _apiClient.ClearSessionAsync();
+
+                if (string.Equals(settings.ConnectionMode, "ApiServer", StringComparison.OrdinalIgnoreCase))
+                {
+                    await _apiClient.CheckHealthAsync(settings.ApiBaseUrl);
+                    _apiClient.ConfigureBaseUrl(settings.ApiBaseUrl);
+                }
+                else
+                {
+                    var tempFactory = new DynamicAppDbContextFactory(settings);
+                    await DatabaseInitializer.InitializeAsync(tempFactory);
+                }
+
+                DatabaseConfig.SaveSettings(settings);
+                _dbFactory.UpdateSettings(DatabaseConfig.NormalizeSettings(settings));
+                _dbState.IsInitializing = false;
+                _dbState.IsConnected = true;
+                _dbState.ConnectionError = null;
+                _currentUser = null;
+
+                return BuildAppInfo();
+            }
+
+            case "auth.getSession":
+                return _currentUser;
+
+            case "auth.login":
+            {
+                var username = GetString(p, "username") ?? string.Empty;
+                var password = GetString(p, "password") ?? string.Empty;
+                if (IsApiMode)
+                {
+                    var apiUser = await _apiClient.LoginAsync(username, password);
+                    _currentUser = apiUser;
+                    NotifyDatabaseStateChanged();
+                    return apiUser;
+                }
+
+                var user = await _authService.AuthenticateAsync(username, password);
+                _currentUser = user;
+                await _auditService.LogAsync(
+                    user.Username,
+                    user.FullName,
+                    FormatRoleLabel(user.Role),
+                    "Auth.Login",
+                    "AppUser",
+                    user.Username,
+                    $"Đăng nhập hệ thống với vai trò {FormatRoleLabel(user.Role)}.");
+                return user;
+            }
+
+            case "auth.logout":
+            {
+                if (IsApiMode)
+                {
+                    _currentUser = null;
+                    await _apiClient.LogoutAsync();
+                    NotifyDatabaseStateChanged();
+                    return new { ok = true };
+                }
+
+                if (_currentUser is not null)
+                {
+                    var actor = _currentUser;
+                    _currentUser = null;
+                    try
+                    {
+                        await _auditService.LogAsync(
+                            actor.Username,
+                            actor.FullName,
+                            FormatRoleLabel(actor.Role),
+                            "Auth.Logout",
+                            "AppUser",
+                            actor.Username,
+                            "Đăng xuất khỏi phiên làm việc.");
+                    }
+                    catch
+                    {
+                        // Không chặn đăng xuất nếu ghi log gặp lỗi mạng tạm thời.
+                    }
+                }
+                return new { ok = true };
+            }
+
+            case "users.list":
+                RequireRoles(UserRole.Admin);
+                return IsApiMode
+                    ? await _apiClient.GetUsersAsync()
+                    : await _authService.GetAllUsersAsync();
+
+            case "users.save":
+            {
+                var actor = RequireRoles(UserRole.Admin);
+                var req = DeserializeParams<SaveUserRequest>(p);
+                if (IsApiMode)
+                {
+                    return await _apiClient.SaveUserAsync(req);
+                }
+
+                var saved = await _authService.SaveUserAsync(req);
+                await LogActorAsync(
+                    actor,
+                    "User.Save",
+                    "AppUser",
+                    saved.Username,
+                    $"{(req.Id.HasValue ? "Cập nhật" : "Tạo mới")} tài khoản '{saved.Username}' ({saved.FullName}) – vai trò {FormatRoleLabel(saved.Role)}.");
+                return saved;
+            }
+
+            case "users.setActive":
+            {
+                var actor = RequireRoles(UserRole.Admin);
+                var userId = GetInt(p, "userId");
+                var isActive = GetBool(p, "isActive", true);
+                if (IsApiMode)
+                {
+                    await _apiClient.SetUserActiveAsync(userId, isActive);
+                    return new { ok = true };
+                }
+
+                await _authService.SetUserActiveAsync(userId, isActive);
+                await LogActorAsync(
+                    actor,
+                    "User.SetActive",
+                    "AppUser",
+                    userId.ToString(),
+                    $"{(isActive ? "Kích hoạt lại" : "Khóa")} tài khoản ID={userId}.");
+                return new { ok = true };
+            }
+
+            case "audit.list":
+            {
+                RequireRoles(UserRole.Admin);
+                var searchText = GetString(p, "searchText");
+                var action = GetString(p, "action");
+                var limit = GetNullableInt(p, "limit") ?? 200;
+                return IsApiMode
+                    ? await _apiClient.GetAuditLogsAsync(searchText, action, limit)
+                    : await _auditService.QueryAsync(searchText, action, limit);
+            }
+
+            case "dashboard.overview":
+            {
+                RequireAuthenticated();
+                var year = GetInt(p, "year");
+                var month = GetInt(p, "month");
+                return IsApiMode
+                    ? await _apiClient.GetDashboardOverviewAsync(year, month)
+                    : await _dashboardService.GetOverviewAsync(year, month);
+            }
+
+            case "customers.search":
+            {
+                RequireAuthenticated();
+                var searchText = GetString(p, "searchText");
+                var activeOnly = GetBool(p, "activeOnly", false);
+                return IsApiMode
+                    ? await _apiClient.SearchCustomersAsync(searchText, activeOnly)
+                    : await _customerService.SearchAsync(searchText, activeOnly);
+            }
+
+            case "customers.save":
+            {
+                var actor = RequireRoles(UserRole.Admin, UserRole.MeterReader);
+                var req = DeserializeParams<SaveCustomerMeterRequest>(p);
+                if (IsApiMode)
+                {
+                    return await _apiClient.SaveCustomerAsync(req);
+                }
+
+                var saved = await _customerService.SaveAsync(req);
+                var typeText = saved.CustomerType == CustomerType.Business ? "Kinh doanh" : "Sinh hoạt";
+                await LogActorAsync(
+                    actor,
+                    "Customer.Save",
+                    "Customer",
+                    saved.CustomerCode,
+                    $"{(req.CustomerId.HasValue ? "Cập nhật" : "Tạo mới")} hộ {saved.CustomerCode} ({saved.FullName}, {typeText}) – Công tơ {saved.MeterSerialNumber}.");
+                return saved;
+            }
+
+            case "customers.setActive":
+            {
+                var actor = RequireRoles(UserRole.Admin, UserRole.MeterReader);
+                var meterId = GetInt(p, "meterId");
+                var isActive = GetBool(p, "isActive", true);
+                if (IsApiMode)
+                {
+                    await _apiClient.SetMeterActiveAsync(meterId, isActive);
+                    return new { ok = true };
+                }
+
+                await _customerService.SetActiveAsync(meterId, isActive);
+                await LogActorAsync(
+                    actor,
+                    "Customer.SetActive",
+                    "Meter",
+                    meterId.ToString(),
+                    $"Chuyển công tơ ID={meterId} sang trạng thái {(isActive ? "Đang hoạt động" : "Ngừng sử dụng")}.");
+                return new { ok = true };
+            }
+
+            case "customers.replaceMeter":
+            {
+                var actor = RequireRoles(UserRole.Admin, UserRole.MeterReader);
+                var req = DeserializeParams<ReplaceMeterRequest>(p);
+                if (IsApiMode)
+                {
+                    return await _apiClient.ReplaceMeterAsync(req);
+                }
+
+                var replaced = await _customerService.ReplaceMeterAsync(req);
+                await LogActorAsync(
+                    actor,
+                    "Meter.Replace",
+                    "MeterReplacement",
+                    $"{replaced.CustomerCode}:{replaced.NewMeterSerial}",
+                    $"Đổi công tơ cho {replaced.CustomerCode} kỳ {PeriodHelper.FormatPeriod(replaced.PeriodYear, replaced.PeriodMonth)}: {replaced.OldMeterSerial} (chốt {replaced.OldMeterFinalIndex}, +{replaced.OldMeterKwh} kWh) → {replaced.NewMeterSerial} (đầu {replaced.NewMeterInitialIndex}).");
+                return replaced;
+            }
+
+            case "customers.replacements":
+            {
+                RequireAuthenticated();
+                var customerId = GetNullableInt(p, "customerId");
+                return IsApiMode
+                    ? await _apiClient.GetReplacementsAsync(customerId)
+                    : await _customerService.GetReplacementsAsync(customerId);
+            }
+
+            case "readings.list":
+            {
+                RequireAuthenticated();
+                var year = GetInt(p, "year");
+                var month = GetInt(p, "month");
+                var searchText = GetString(p, "searchText");
+                return IsApiMode
+                    ? await _apiClient.GetReadingsAsync(year, month, searchText)
+                    : await _readingService.GetEntriesForPeriodAsync(year, month, searchText);
+            }
+
+            case "readings.saveDraft":
+            {
+                var actor = RequireRoles(UserRole.Admin, UserRole.MeterReader);
+                var meterId = GetInt(p, "meterId");
+                var year = GetInt(p, "year");
+                var month = GetInt(p, "month");
+                var newIndex = GetInt(p, "newIndex");
+                var expectedRowVersion = GetString(p, "expectedRowVersion");
+                if (IsApiMode)
+                {
+                    return await _apiClient.SaveDraftReadingAsync(meterId, year, month, newIndex, expectedRowVersion);
+                }
+
+                var saved = await _readingService.SaveDraftReadingAsync(meterId, year, month, newIndex, expectedRowVersion);
+                await LogActorAsync(
+                    actor,
+                    "Reading.SaveDraft",
+                    "MeterReading",
+                    $"{meterId}:{PeriodHelper.FormatPeriod(year, month)}",
+                    $"Lưu nháp chỉ số công tơ ID={meterId} kỳ {PeriodHelper.FormatPeriod(year, month)}: {saved.OldIndex} → {saved.NewIndex} ({saved.ConsumptionKwh} kWh).");
+                return new
+                {
+                    readingId = saved.Id,
+                    meterId = saved.MeterId,
+                    oldIndex = saved.OldIndex,
+                    newIndex = saved.NewIndex,
+                    carryoverKwh = saved.CarryoverKwh,
+                    consumptionKwh = saved.ConsumptionKwh,
+                    status = saved.Status,
+                    rowVersion = saved.RowVersion.Length > 0 ? Convert.ToBase64String(saved.RowVersion) : null
+                };
+            }
+
+            case "readings.exportTemplateCsv":
+            {
+                RequireAuthenticated();
+                var year = GetInt(p, "year");
+                var month = GetInt(p, "month");
+                IReadOnlyList<ReadingEntryDto> entries = IsApiMode
+                    ? await _apiClient.GetReadingsAsync(year, month, null)
+                    : await _readingService.GetEntriesForPeriodAsync(year, month);
+                var csv = BuildReadingTemplateCsv(entries);
+
+                string? savedPath = null;
+                RunOnUiThread(() =>
+                {
+                    var dialog = new SaveFileDialog
+                    {
+                        Title = "Lưu tệp mẫu nhập chỉ số điện (CSV)",
+                        Filter = "Tệp CSV (Excel) (*.csv)|*.csv",
+                        FileName = $"Mau-GhiDien-{year:0000}{month:00}.csv",
+                        DefaultExt = ".csv",
+                        AddExtension = true
+                    };
+                    if (dialog.ShowDialog(_window) == true)
+                    {
+                        File.WriteAllText(dialog.FileName, csv, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+                        savedPath = dialog.FileName;
+                    }
+                });
+
+                return new { saved = !string.IsNullOrEmpty(savedPath), filePath = savedPath };
+            }
+
+            case "readings.importCsv":
+            {
+                var actor = RequireRoles(UserRole.Admin, UserRole.MeterReader);
+                var year = GetInt(p, "year");
+                var month = GetInt(p, "month");
+
+                string? selectedPath = null;
+                RunOnUiThread(() =>
+                {
+                    var dialog = new OpenFileDialog
+                    {
+                        Title = $"Chọn tệp CSV nhập chỉ số điện kỳ {PeriodHelper.FormatPeriod(year, month)}",
+                        Filter = "Tệp CSV (*.csv)|*.csv|Tất cả tệp (*.*)|*.*"
+                    };
+                    if (dialog.ShowDialog(_window) == true)
+                    {
+                        selectedPath = dialog.FileName;
+                    }
+                });
+
+                if (string.IsNullOrEmpty(selectedPath))
+                {
+                    return new { cancelled = true };
+                }
+
+                var parsedRows = ParseReadingImportCsv(selectedPath, out var parseErrors);
+                var importResult = IsApiMode
+                    ? await _apiClient.ImportDraftReadingsAsync(year, month, parsedRows)
+                    : await _readingService.ImportDraftReadingsAsync(year, month, parsedRows);
+
+                var mergedErrors = new List<ReadingImportErrorDto>();
+                mergedErrors.AddRange(parseErrors);
+                mergedErrors.AddRange(importResult.Errors);
+
+                var finalResult = new ReadingImportResultDto(
+                    ImportedCount: importResult.ImportedCount,
+                    SkippedCount: importResult.SkippedCount + parseErrors.Count,
+                    Errors: mergedErrors);
+
+                if (!IsApiMode)
+                {
+                    await LogActorAsync(
+                        actor,
+                        "Reading.ImportCsv",
+                        "BillingPeriod",
+                        PeriodHelper.FormatPeriod(year, month),
+                        $"Nhập chỉ số từ CSV kỳ {PeriodHelper.FormatPeriod(year, month)}: thành công {finalResult.ImportedCount} dòng, bỏ qua {finalResult.SkippedCount} dòng.");
+                }
+
+                return new
+                {
+                    cancelled = false,
+                    filePath = selectedPath,
+                    importedCount = finalResult.ImportedCount,
+                    skippedCount = finalResult.SkippedCount,
+                    errors = finalResult.Errors
+                };
+            }
+
+            case "tariffs.list":
+                RequireAuthenticated();
+                return IsApiMode
+                    ? await _apiClient.GetTariffsAsync()
+                    : await _tariffService.GetAllAsync();
+
+            case "tariffs.save":
+            {
+                var actor = RequireRoles(UserRole.Admin, UserRole.BillingClerk);
+                var id = GetNullableInt(p, "id");
+                var effectiveYear = GetInt(p, "effectiveYear");
+                var effectiveMonth = GetInt(p, "effectiveMonth");
+                var sourceLabel = GetString(p, "sourceLabel") ?? string.Empty;
+                var vatBasisPoints = GetInt(p, "vatBasisPoints");
+                var customerType = GetEnum(p, "customerType", CustomerType.Household);
+                var rowVersion = GetString(p, "rowVersion");
+                var tiers = p.TryGetProperty("tiers", out var tiersEl)
+                    ? JsonSerializer.Deserialize<List<TariffTierSpec>>(tiersEl.GetRawText(), JsonOptions) ?? []
+                    : [];
+
+                var req = new SaveTariffVersionRequest(
+                    Id: id,
+                    EffectiveFrom: new DateOnly(effectiveYear, effectiveMonth, 1),
+                    SourceLabel: sourceLabel,
+                    VatBasisPoints: vatBasisPoints,
+                    Tiers: tiers,
+                    CustomerType: customerType,
+                    RowVersion: rowVersion);
+
+                if (IsApiMode)
+                {
+                    return await _apiClient.SaveTariffAsync(req);
+                }
+
+                var saved = await _tariffService.SaveAsync(req);
+                var groupLabel = saved.CustomerType == CustomerType.Business ? "Kinh doanh" : "Sinh hoạt";
+                await LogActorAsync(
+                    actor,
+                    "Tariff.Save",
+                    "TariffVersion",
+                    $"{groupLabel}:{CurrencyFormatter.FormatDate(saved.EffectiveFrom)}",
+                    $"Lưu biểu giá {groupLabel} hiệu lực {CurrencyFormatter.FormatDate(saved.EffectiveFrom)} ({saved.Tiers.Count} bậc, VAT {CurrencyFormatter.FormatVatPercent(saved.VatBasisPoints)}).");
+                return saved;
+            }
+
+            case "invoices.list":
+            {
+                RequireAuthenticated();
+                var year = GetInt(p, "year");
+                var month = GetInt(p, "month");
+                var searchText = GetString(p, "searchText");
+                var filter = GetEnum(p, "filter", InvoiceListFilter.All);
+                return IsApiMode
+                    ? await _apiClient.GetInvoicesAsync(year, month, searchText, filter)
+                    : await _invoiceService.GetItemsByPeriodAsync(year, month, searchText, filter);
+            }
+
+            case "invoices.preview":
+            {
+                RequireAuthenticated();
+                var readingId = GetInt(p, "readingId");
+                return IsApiMode
+                    ? await _apiClient.PreviewInvoiceAsync(readingId)
+                    : await _invoiceService.PreviewByReadingAsync(readingId);
+            }
+
+            case "invoices.detail":
+            {
+                RequireAuthenticated();
+                var invoiceId = GetInt(p, "invoiceId");
+                return IsApiMode
+                    ? await _apiClient.GetInvoiceDetailAsync(invoiceId)
+                    : await _invoiceService.GetDetailAsync(invoiceId);
+            }
+
+            case "invoices.issue":
+            {
+                var actor = RequireRoles(UserRole.Admin, UserRole.BillingClerk);
+                var readingId = GetInt(p, "readingId");
+                if (IsApiMode)
+                {
+                    return await _apiClient.IssueInvoiceAsync(readingId);
+                }
+
+                var issued = await _invoiceService.IssueAsync(readingId);
+                await LogActorAsync(
+                    actor,
+                    "Invoice.Issue",
+                    "Invoice",
+                    issued.InvoiceNumber,
+                    $"Phát hành hóa đơn {issued.InvoiceNumber} cho hộ {issued.CustomerCodeSnapshot} ({CurrencyFormatter.FormatVnd(issued.TotalVnd)}).");
+                return issued;
+            }
+
+            case "invoices.issueAllDrafts":
+            {
+                var actor = RequireRoles(UserRole.Admin, UserRole.BillingClerk);
+                var year = GetInt(p, "year");
+                var month = GetInt(p, "month");
+                if (IsApiMode)
+                {
+                    return await _apiClient.IssueAllDraftsAsync(year, month);
+                }
+
+                var res = await _invoiceService.IssueAllDraftsInPeriodAsync(year, month);
+                if (res.IssuedCount > 0)
+                {
+                    await LogActorAsync(
+                        actor,
+                        "Invoice.BatchIssue",
+                        "BillingPeriod",
+                        PeriodHelper.FormatPeriod(year, month),
+                        $"Phát hành hàng loạt {res.IssuedCount} hóa đơn kỳ {PeriodHelper.FormatPeriod(year, month)}, tổng {CurrencyFormatter.FormatVnd(res.TotalIssuedVnd)}.");
+                }
+                return res;
+            }
+
+            case "invoices.printNative":
+            {
+                RequireAuthenticated();
+                var invoiceId = GetInt(p, "invoiceId");
+                var detail = (IsApiMode
+                    ? await _apiClient.GetInvoiceDetailAsync(invoiceId)
+                    : await _invoiceService.GetDetailAsync(invoiceId))
+                    ?? throw new DomainValidationException("Không tìm thấy hóa đơn để xem bản in.");
+                RunOnUiThread(() => _dialogService.ShowInvoicePrintPreview(detail));
+                return new { ok = true };
+            }
+
+            case "payments.recordFull":
+            {
+                var actor = RequireRoles(UserRole.Admin, UserRole.Cashier);
+                var invoiceId = GetInt(p, "invoiceId");
+                var note = GetString(p, "note");
+                var paymentMethod = GetEnum(p, "paymentMethod", PaymentMethod.Cash);
+                if (IsApiMode)
+                {
+                    return await _apiClient.RecordFullPaymentAsync(invoiceId, note, paymentMethod);
+                }
+
+                var payment = await _paymentService.RecordFullPaymentAsync(invoiceId, note: note, paymentMethod: paymentMethod);
+                await LogActorAsync(
+                    actor,
+                    "Payment.Collect",
+                    "Payment",
+                    payment.InvoiceNumber,
+                    $"Thu đủ {CurrencyFormatter.FormatVnd(payment.AmountVnd)} phiếu {payment.InvoiceNumber} ({FormatPaymentMethodLabel(payment.PaymentMethod)}).");
+                return payment;
+            }
+
+            case "reports.period":
+            {
+                RequireAuthenticated();
+                var year = GetInt(p, "year");
+                var month = GetInt(p, "month");
+                var filter = GetEnum(p, "filter", PeriodReportFilter.All);
+                return IsApiMode
+                    ? await _apiClient.GetPeriodReportAsync(year, month, filter)
+                    : await _reportService.GetPeriodReportAsync(year, month, filter);
+            }
+
+            case "reports.exportCsv":
+            {
+                RequireAuthenticated();
+                var year = GetInt(p, "year");
+                var month = GetInt(p, "month");
+                var filter = GetEnum(p, "filter", PeriodReportFilter.All);
+                var report = IsApiMode
+                    ? await _apiClient.GetPeriodReportAsync(year, month, filter)
+                    : await _reportService.GetPeriodReportAsync(year, month, filter);
+                var csvContent = BuildPeriodReportCsv(report);
+
+                string? savedPath = null;
+                RunOnUiThread(() =>
+                {
+                    var dialog = new SaveFileDialog
+                    {
+                        Title = "Xuất báo cáo đối chiếu ra tệp CSV (Excel)",
+                        Filter = "Tệp CSV (Excel) (*.csv)|*.csv",
+                        FileName = $"BaoCao-DienChiNhanh-{year:0000}{month:00}.csv",
+                        DefaultExt = ".csv",
+                        AddExtension = true
+                    };
+
+                    if (dialog.ShowDialog(_window) == true)
+                    {
+                        File.WriteAllText(
+                            dialog.FileName,
+                            csvContent,
+                            new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+                        savedPath = dialog.FileName;
+                    }
+                });
+
+                return new
+                {
+                    saved = !string.IsNullOrEmpty(savedPath),
+                    filePath = savedPath
+                };
+            }
+
+            case "ai.getSettings":
+                RequireAuthenticated();
+                return AiSettingsStore.LoadView();
+
+            case "ai.saveSettings":
+            {
+                RequireAuthenticated();
+                var apiKey = GetString(p, "geminiApiKey");
+                var model = GetString(p, "geminiModel");
+                var clearKey = GetBool(p, "clearKey", false);
+                return AiSettingsStore.Save(apiKey, model, clearKey);
+            }
+
+            case "ai.ask":
+            {
+                RequireAuthenticated();
+                var question = GetString(p, "question") ?? string.Empty;
+                var defaultYear = GetInt(p, "defaultYear");
+                var defaultMonth = GetInt(p, "defaultMonth");
+                var cfg = AiSettingsStore.Load();
+                var req = new AiQueryRequest(
+                    Question: question,
+                    DefaultYear: defaultYear,
+                    DefaultMonth: defaultMonth,
+                    GeminiApiKey: string.IsNullOrWhiteSpace(cfg.GeminiApiKey) ? null : cfg.GeminiApiKey,
+                    GeminiModel: cfg.GeminiModel);
+
+                return IsApiMode
+                    ? await _apiClient.AskAiAsync(req)
+                    : await _aiAssistantService.AskAsync(req);
+            }
+
+            case "ai.pickAndOcrMeter":
+            {
+                RequireRoles(UserRole.Admin, UserRole.MeterReader);
+                var oldIndex = GetNullableInt(p, "oldIndex");
+                var previousConsumptionKwh = GetNullableInt(p, "previousConsumptionKwh");
+
+                string? selectedPath = null;
+                RunOnUiThread(() =>
+                {
+                    var dialog = new OpenFileDialog
+                    {
+                        Title = "Chọn ảnh chụp mặt công tơ điện để nhận diện AI/OCR",
+                        Filter = "Ảnh công tơ (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp|Tất cả tệp (*.*)|*.*"
+                    };
+                    if (dialog.ShowDialog(_window) == true)
+                    {
+                        selectedPath = dialog.FileName;
+                    }
+                });
+
+                if (string.IsNullOrEmpty(selectedPath))
+                {
+                    return new { cancelled = true };
+                }
+
+                var bytes = await File.ReadAllBytesAsync(selectedPath);
+                var ext = Path.GetExtension(selectedPath).ToLowerInvariant();
+                var mimeType = ext switch
+                {
+                    ".jpg" or ".jpeg" => "image/jpeg",
+                    ".webp" => "image/webp",
+                    _ => "image/png"
+                };
+                var base64 = Convert.ToBase64String(bytes);
+                var fileName = Path.GetFileName(selectedPath);
+                var cfg = AiSettingsStore.Load();
+                var req = new MeterOcrRequest(
+                    ImageBase64: base64,
+                    MimeType: mimeType,
+                    OldIndex: oldIndex,
+                    PreviousConsumptionKwh: previousConsumptionKwh,
+                    FileName: fileName,
+                    GeminiApiKey: string.IsNullOrWhiteSpace(cfg.GeminiApiKey) ? null : cfg.GeminiApiKey,
+                    GeminiModel: cfg.GeminiModel);
+
+                var result = IsApiMode
+                    ? await _apiClient.OcrMeterAsync(req)
+                    : await _meterOcrService.AnalyzeMeterImageAsync(req);
+
+                return new
+                {
+                    cancelled = false,
+                    fileName,
+                    previewDataUrl = $"data:{mimeType};base64,{base64}",
+                    result
+                };
+            }
+
+            case "app.checkUpdate":
+                return await _appUpdateService.CheckForUpdateAsync();
+
+            case "app.downloadUpdate":
+            {
+                var downloadUrl = GetString(p, "downloadUrl") ?? string.Empty;
+                var assetName = GetString(p, "assetName") ?? "DienChiNhanh.Desktop.exe";
+                var checksumUrl = GetString(p, "checksumUrl");
+                var launchInstaller = GetBool(p, "launchInstaller", true);
+                return await _appUpdateService.DownloadAndVerifyAsync(downloadUrl, assetName, checksumUrl, launchInstaller);
+            }
+
+            case "app.openExternalUrl":
+            {
+                var url = (GetString(p, "url") ?? string.Empty).Trim();
+                if (!url.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase) &&
+                    !url.StartsWith("https://aistudio.google.com/", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new DomainValidationException("Chỉ cho phép mở liên kết chính thức tới GitHub hoặc Google AI Studio.");
+                }
+
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = url,
+                    UseShellExecute = true
+                });
+                return new { ok = true };
+            }
+
+            default:
+                throw new DomainValidationException($"Phương thức RPC không được hỗ trợ: {method}");
+        }
+    }
+
+    private UserDto RequireAuthenticated() =>
+        _currentUser ?? throw new DomainValidationException("Phiên làm việc đã hết hạn hoặc chưa đăng nhập.");
+
+    private UserDto RequireRoles(params UserRole[] allowedRoles)
+    {
+        var user = RequireAuthenticated();
+        if (!allowedRoles.Contains(user.Role))
+        {
+            throw new DomainValidationException(
+                $"Tài khoản '{user.Username}' ({FormatRoleLabel(user.Role)}) không có quyền thực hiện thao tác này.");
+        }
+
+        return user;
+    }
+
+    private Task LogActorAsync(
+        UserDto actor,
+        string action,
+        string entityType,
+        string entityKey,
+        string summary) =>
+        _auditService.LogAsync(
+            actor.Username,
+            actor.FullName,
+            FormatRoleLabel(actor.Role),
+            action,
+            entityType,
+            entityKey,
+            summary);
+
+    private static string FormatRoleLabel(UserRole role) => role switch
+    {
+        UserRole.Admin => "Quản trị viên",
+        UserRole.MeterReader => "NV Ghi điện",
+        UserRole.BillingClerk => "NV Lập hóa đơn",
+        UserRole.Cashier => "Thu ngân",
+        _ => role.ToString()
+    };
+
+    private static string FormatPaymentMethodLabel(PaymentMethod method) => method switch
+    {
+        PaymentMethod.BankTransfer => "Chuyển khoản VietQR",
+        PaymentMethod.EWallet => "Ví điện tử",
+        _ => "Tiền mặt"
+    };
+
+    private static string BuildReadingTemplateCsv(IReadOnlyList<ReadingEntryDto> entries)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("MaKhachHang,HoTen,SoCongTo,ChiSoCu,ChiSoMoi");
+        foreach (var entry in entries)
+        {
+            if (!string.IsNullOrEmpty(entry.BlockingReason) || entry.Status == ReadingStatus.Issued)
+            {
+                continue;
+            }
+
+            sb.AppendLine(string.Join(",",
+                EscapeCsv(entry.CustomerCode),
+                EscapeCsv(entry.CustomerName),
+                EscapeCsv(entry.MeterSerialNumber),
+                entry.OldIndex?.ToString() ?? string.Empty,
+                entry.NewIndex?.ToString() ?? string.Empty));
+        }
+
+        return sb.ToString();
+    }
+
+    private static List<ReadingImportRowInput> ParseReadingImportCsv(
+        string filePath,
+        out List<ReadingImportErrorDto> parseErrors)
+    {
+        var rows = new List<ReadingImportRowInput>();
+        parseErrors = new List<ReadingImportErrorDto>();
+
+        var lines = File.ReadAllLines(filePath, Encoding.UTF8);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var rawLine = lines[i].Trim();
+            if (string.IsNullOrWhiteSpace(rawLine))
+            {
+                continue;
+            }
+
+            var cols = SplitCsvLine(rawLine);
+            if (i == 0 && cols.Count >= 2 &&
+                (cols[0].Contains("Ma", StringComparison.OrdinalIgnoreCase) ||
+                 cols[0].Contains("Code", StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            // Hỗ trợ cả mẫu 5 cột (MaKhachHang,HoTen,SoCongTo,ChiSoCu,ChiSoMoi) lẫn file gọn 2 cột (MaKhachHang,ChiSoMoi)
+            var identifier = cols.Count > 0 ? cols[0].Trim() : string.Empty;
+            var newIndexRaw = cols.Count >= 5 ? cols[4].Trim()
+                : cols.Count >= 2 ? cols[^1].Trim()
+                : string.Empty;
+
+            if (string.IsNullOrWhiteSpace(newIndexRaw))
+            {
+                continue;
+            }
+
+            if (!int.TryParse(newIndexRaw, out var newIndex) || newIndex < 0)
+            {
+                parseErrors.Add(new ReadingImportErrorDto(
+                    i + 1,
+                    string.IsNullOrWhiteSpace(identifier) ? "(Trống)" : identifier,
+                    $"Giá trị chỉ số mới '{newIndexRaw}' không phải số nguyên không âm."));
+                continue;
+            }
+
+            rows.Add(new ReadingImportRowInput(i + 1, identifier, newIndex));
+        }
+
+        return rows;
+    }
+
+    private static List<string> SplitCsvLine(string line)
+    {
+        // Tự động nhận diện dấu phân cách ',' hoặc ';' (Excel vùng VN/EU hay dùng ';')
+        var delimiter = line.Contains(',') || !line.Contains(';') ? ',' : ';';
+        var result = new List<string>();
+        var current = new StringBuilder();
+        var inQuotes = false;
+
+        for (var i = 0; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (ch == '"')
+            {
+                if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                {
+                    current.Append('"');
+                    i++;
+                }
+                else
+                {
+                    inQuotes = !inQuotes;
+                }
+            }
+            else if (ch == delimiter && !inQuotes)
+            {
+                result.Add(current.ToString());
+                current.Clear();
+            }
+            else
+            {
+                current.Append(ch);
+            }
+        }
+
+        result.Add(current.ToString());
+        return result;
+    }
+
+    private static string BuildPeriodReportCsv(PeriodReportDto report)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("Số phiếu,Mã hộ,Khách hàng,Số công tơ,Chỉ số cũ,Chỉ số mới,Sản lượng (kWh),Tổng tiền (VND),Trạng thái,Đã thu (VND),Ngày thu,Ngày phát hành");
+        foreach (var row in report.Rows)
+        {
+            var status = row.IsPaid ? "Đã thu" : "Chưa thu";
+            var paidAt = row.PaidAt.HasValue ? CurrencyFormatter.FormatDateTime(row.PaidAt.Value) : string.Empty;
+            var issuedAt = CurrencyFormatter.FormatDateTime(row.IssuedAt);
+            sb.AppendLine(string.Join(",",
+                EscapeCsv(row.InvoiceNumber),
+                EscapeCsv(row.CustomerCode),
+                EscapeCsv(row.CustomerName),
+                EscapeCsv(row.MeterSerialNumber),
+                row.OldIndex,
+                row.NewIndex,
+                row.ConsumptionKwh,
+                row.TotalVnd,
+                EscapeCsv(status),
+                row.PaidAmountVnd,
+                EscapeCsv(paidAt),
+                EscapeCsv(issuedAt)));
+        }
+
+        sb.AppendLine();
+        sb.AppendLine($"\"Tổng kỳ {PeriodHelper.FormatPeriod(report.Year, report.Month)}\",,,,,,{report.TotalKwh},{report.TotalReceivableVnd},\"Đã thu: {report.TotalCollectedVnd} | Còn nợ: {report.TotalRemainingVnd}\",,,");
+        return sb.ToString();
+    }
+
+    private static string EscapeCsv(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return "\"\"";
+        }
+
+        return $"\"{value.Replace("\"", "\"\"")}\"";
+    }
+
+    private object BuildAppInfo()
+    {
+        var version = Assembly.GetExecutingAssembly().GetName().Version;
+        var versionText = version is not null ? $"{version.Major}.{version.Minor}.{version.Build}" : "3.0.0";
+        var current = _dbFactory.CurrentSettings;
+
+        return new
+        {
+            version = versionText,
+            connectionMode = string.IsNullOrWhiteSpace(current.ConnectionMode) ? "DirectSql" : current.ConnectionMode,
+            apiBaseUrl = string.IsNullOrWhiteSpace(current.ApiBaseUrl) ? "http://localhost:5088" : current.ApiBaseUrl,
+            signalRConnected = _apiClient.IsSignalRConnected,
+            server = current.Server,
+            database = current.Database,
+            useWindowsAuth = current.UseWindowsAuth,
+            initializing = _dbState.IsInitializing,
+            connected = _dbState.IsConnected,
+            connectionError = _dbState.ConnectionError,
+            configPath = DatabaseConfig.GetConfigFilePath()
+        };
+    }
+
+    private DatabaseConnectionSettings ParseDbSettings(JsonElement p)
+    {
+        var current = _dbFactory.CurrentSettings;
+        var modeRaw = (GetString(p, "connectionMode") ?? "DirectSql").Trim();
+        var connectionMode = string.Equals(modeRaw, "ApiServer", StringComparison.OrdinalIgnoreCase)
+            ? "ApiServer"
+            : "DirectSql";
+        var apiBaseUrl = (GetString(p, "apiBaseUrl") ?? current.ApiBaseUrl).Trim().TrimEnd('/');
+
+        var server = (GetString(p, "server") ?? current.Server).Trim();
+        var database = (GetString(p, "database") ?? current.Database).Trim();
+        var useWindowsAuth = GetBool(p, "useWindowsAuth", current.UseWindowsAuth);
+        var username = (GetString(p, "username") ?? current.Username).Trim();
+        var password = GetString(p, "password") ?? current.Password;
+        var trustServerCertificate = GetBool(p, "trustServerCertificate", current.TrustServerCertificate);
+
+        if (connectionMode == "ApiServer")
+        {
+            if (string.IsNullOrWhiteSpace(apiBaseUrl) ||
+                (!apiBaseUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                 !apiBaseUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new DomainValidationException(
+                    "Địa chỉ API Server phải bắt đầu bằng http:// hoặc https://",
+                    "apiBaseUrl");
+            }
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(server))
+            {
+                throw new DomainValidationException("Tên máy chủ SQL Server không được để trống.", "server");
+            }
+
+            if (string.IsNullOrWhiteSpace(database))
+            {
+                throw new DomainValidationException("Tên cơ sở dữ liệu (Database) không được để trống.", "database");
+            }
+
+            if (!useWindowsAuth && string.IsNullOrWhiteSpace(username))
+            {
+                throw new DomainValidationException("Tên đăng nhập SQL Server không được để trống.", "username");
+            }
+        }
+
+        return new DatabaseConnectionSettings(
+            Server: server,
+            Database: database,
+            UseWindowsAuth: useWindowsAuth,
+            Username: username,
+            Password: password,
+            TrustServerCertificate: trustServerCertificate,
+            ConnectionMode: connectionMode,
+            ApiBaseUrl: apiBaseUrl);
+    }
+
+    private void RunOnUiThread(Action action)
+    {
+        if (_window is null || _window.Dispatcher.CheckAccess())
+        {
+            action();
+        }
+        else
+        {
+            _window.Dispatcher.Invoke(action);
+        }
+    }
+
+    private Task SendSuccessAsync(string? id, object? data)
+    {
+        if (string.IsNullOrEmpty(id) || _webView is null || _window is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var json = JsonSerializer.Serialize(new { id, ok = true, data }, JsonOptions);
+        return _window.Dispatcher.InvokeAsync(() => _webView.PostWebMessageAsJson(json)).Task;
+    }
+
+    private Task SendErrorAsync(string? id, string message, string? field)
+    {
+        if (string.IsNullOrEmpty(id) || _webView is null || _window is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var json = JsonSerializer.Serialize(new { id, ok = false, error = message, field }, JsonOptions);
+        return _window.Dispatcher.InvokeAsync(() => _webView.PostWebMessageAsJson(json)).Task;
+    }
+
+    private static T DeserializeParams<T>(JsonElement p)
+    {
+        if (p.ValueKind != JsonValueKind.Object)
+        {
+            throw new DomainValidationException("Tham số gửi lên không hợp lệ.");
+        }
+
+        return JsonSerializer.Deserialize<T>(p.GetRawText(), JsonOptions)
+            ?? throw new DomainValidationException("Không thể đọc dữ liệu yêu cầu.");
+    }
+
+    private static string? GetString(JsonElement p, string name) =>
+        p.ValueKind == JsonValueKind.Object &&
+        p.TryGetProperty(name, out var prop) &&
+        prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()
+            : null;
+
+    private static bool GetBool(JsonElement p, string name, bool fallback) =>
+        p.ValueKind == JsonValueKind.Object &&
+        p.TryGetProperty(name, out var prop) &&
+        (prop.ValueKind == JsonValueKind.True || prop.ValueKind == JsonValueKind.False)
+            ? prop.GetBoolean()
+            : fallback;
+
+    private static int GetInt(JsonElement p, string name)
+    {
+        if (p.ValueKind == JsonValueKind.Object &&
+            p.TryGetProperty(name, out var prop) &&
+            prop.TryGetInt32(out var val))
+        {
+            return val;
+        }
+
+        throw new DomainValidationException($"Thiếu hoặc sai định dạng tham số '{name}'.");
+    }
+
+    private static int? GetNullableInt(JsonElement p, string name)
+    {
+        if (p.ValueKind != JsonValueKind.Object || !p.TryGetProperty(name, out var prop))
+        {
+            return null;
+        }
+
+        if (prop.ValueKind == JsonValueKind.Null || prop.ValueKind == JsonValueKind.Undefined)
+        {
+            return null;
+        }
+
+        return prop.TryGetInt32(out var val) ? val : null;
+    }
+
+    private static TEnum GetEnum<TEnum>(JsonElement p, string name, TEnum fallback)
+        where TEnum : struct, Enum
+    {
+        var raw = GetString(p, name);
+        return !string.IsNullOrWhiteSpace(raw) && Enum.TryParse<TEnum>(raw, ignoreCase: true, out var parsed)
+            ? parsed
+            : fallback;
+    }
+}

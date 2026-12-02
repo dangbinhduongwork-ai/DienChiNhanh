@@ -1,0 +1,186 @@
+import React, { useState } from 'react';
+import {
+  Zap,
+  Lock,
+  User,
+  LogIn,
+  Loader2,
+  Database,
+  AlertCircle,
+  ShieldCheck,
+} from 'lucide-react';
+import { invoke } from '../lib/bridge';
+import { AppInfoDto, ToastItem, UserDto } from '../lib/types';
+
+interface LoginViewProps {
+  appInfo: AppInfoDto | null;
+  onLoginSuccess: (user: UserDto) => void;
+  onOpenDbSettings: () => void;
+  onToast: (toast: Omit<ToastItem, 'id'>) => void;
+}
+
+const DEMO_ACCOUNTS = [
+  { label: 'Quản trị', username: 'admin', pass: 'admin123', badge: 'Full quyền' },
+  { label: 'NV Ghi điện', username: 'ghidien', pass: '123456', badge: 'Hộ & Ghi điện' },
+  { label: 'NV Hóa đơn', username: 'hoadon', pass: '123456', badge: 'Giá & Phát hành' },
+  { label: 'Thu ngân', username: 'thungan', pass: '123456', badge: 'Thu tiền & BC' },
+];
+
+export const LoginView: React.FC<LoginViewProps> = ({
+  appInfo,
+  onLoginSuccess,
+  onOpenDbSettings,
+  onToast,
+}) => {
+  const [username, setUsername] = useState('admin');
+  const [password, setPassword] = useState('admin123');
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      const user = await invoke<UserDto>('auth.login', {
+        username: username.trim(),
+        password,
+      });
+      onToast({
+        kind: 'success',
+        message: `Xin chào ${user.fullName}!`,
+      });
+      onLoginSuccess(user);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="h-full w-full flex items-center justify-center p-4 animate-fade-in">
+      <div className="w-full max-w-[420px] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[var(--shadow-modal)] overflow-hidden">
+        <div className="px-6 pt-6 pb-4 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-cyan-400 flex items-center justify-center shadow-md shrink-0">
+            <Zap className="w-5 h-5 text-white stroke-[2.2]" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-[16px] font-bold text-[var(--text-primary)] tracking-tight">
+              Đăng nhập hệ thống chi nhánh
+            </h1>
+            <p className="text-[12px] text-[var(--text-muted)]">
+              Phân quyền theo vai trò &amp; ghi nhận nhật ký thao tác
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-6 space-y-4">
+          {errorMsg && (
+            <div className="p-3 rounded-lg bg-[var(--danger-soft)] border border-[var(--danger)]/30 flex items-start gap-2 text-[12px] text-[var(--danger-text)]">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+              Tên đăng nhập
+            </label>
+            <div className="relative">
+              <User className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                autoFocus
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="VD: admin"
+                className="w-full h-9.5 pl-9 pr-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border)] focus:border-[var(--accent)] text-[13px] text-[var(--text-primary)] outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+              Mật khẩu
+            </label>
+            <div className="relative">
+              <Lock className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full h-9.5 pl-9 pr-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border)] focus:border-[var(--accent)] text-[13px] text-[var(--text-primary)] outline-none"
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full h-9.5 rounded-lg text-[13px] font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {submitting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <LogIn className="w-4 h-4" />
+            )}
+            Đăng nhập vào chi nhánh
+          </button>
+
+          {/* Quick-fill demo roles */}
+          <div className="pt-3 border-t border-[var(--border)] space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+              Điền nhanh tài khoản mẫu (Demo đồ án)
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {DEMO_ACCOUNTS.map((acc) => (
+                <button
+                  key={acc.username}
+                  type="button"
+                  onClick={() => {
+                    setUsername(acc.username);
+                    setPassword(acc.pass);
+                    setErrorMsg(null);
+                  }}
+                  className={`p-2 rounded-lg text-left border transition-colors cursor-pointer ${
+                    username === acc.username
+                      ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40'
+                      : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border-[var(--border)]'
+                  }`}
+                >
+                  <div className="text-[12px] font-semibold text-[var(--text-primary)]">
+                    {acc.label}
+                  </div>
+                  <div className="text-[10.5px] font-mono text-[var(--text-muted)]">
+                    {acc.username} · {acc.badge}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </form>
+
+        <div className="px-6 py-3 bg-[var(--bg-elevated)] border-t border-[var(--border)] flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
+          <span className="truncate font-mono">
+            {appInfo
+              ? appInfo.connectionMode === 'ApiServer'
+                ? `API · ${appInfo.apiBaseUrl}`
+                : `${appInfo.server} · ${appInfo.database}`
+              : 'SQL Server'}
+          </span>
+          <button
+            type="button"
+            onClick={onOpenDbSettings}
+            className="inline-flex items-center gap-1 text-[var(--accent-text)] hover:underline cursor-pointer shrink-0 ml-2"
+          >
+            <Database className="w-3 h-3" /> Đổi kết nối
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

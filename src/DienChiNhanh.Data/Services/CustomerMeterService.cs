@@ -1,0 +1,494 @@
+using DienChiNhanh.Core.Billing;
+using DienChiNhanh.Core.Entities;
+using DienChiNhanh.Data.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace DienChiNhanh.Data.Services;
+
+/// <summary>
+/// Use case quản lý hộ khách hàng, công tơ và nghiệp vụ đổi công tơ giữa kỳ.
+/// </summary>
+public sealed class CustomerMeterService
+{
+    private readonly IDbContextFactory<AppDbContext> _contextFactory;
+
+    public CustomerMeterService(IDbContextFactory<AppDbContext> contextFactory)
+    {
+        _contextFactory = contextFactory;
+    }
+
+    public async Task<IReadOnlyList<CustomerMeterDto>> SearchAsync(
+        string? searchText = null,
+        bool activeOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+
+        var query = db.Meters
+            .AsNoTracking()
+            .Include(m => m.Customer)
+            .Include(m => m.Readings)
+            .AsQueryable();
+
+        if (activeOnly)
+        {
+            query = query.Where(m => m.IsActive && m.Customer.IsActive);
+        }
+
+        if (!string.IsNullOrWhiteSpace(searchText))
+        {
+            var term = searchText.Trim().ToLowerInvariant();
+            query = query.Where(m =>
+                m.SerialNumber.ToLower().Contains(term) ||
+                m.Customer.Code.ToLower().Contains(term) ||
+                m.Customer.FullName.ToLower().Contains(term));
+        }
+
+        var meters = await query
+            .OrderBy(m => m.Customer.Code)
+            .ThenByDescending(m => m.IsActive)
+            .ThenBy(m => m.SerialNumber)
+            .ToListAsync(cancellationToken);
+
+        return meters.Select(m => new CustomerMeterDto(
+            CustomerId: m.CustomerId,
+            CustomerCode: m.Customer.Code,
+            FullName: m.Customer.FullName,
+            Address: m.Customer.Address,
+            CustomerIsActive: m.Customer.IsActive,
+            MeterId: m.Id,
+            MeterSerialNumber: m.SerialNumber,
+            StartYear: m.StartYear,
+            StartMonth: m.StartMonth,
+            InitialIndex: m.InitialIndex,
+            MeterIsActive: m.IsActive,
+            HasReadingHistory: m.Readings.Count > 0,
+            CustomerType: m.Customer.CustomerType,
+            CustomerRowVersion: RowVersionHelper.Encode(m.Customer.RowVersion)))
+            .ToList();
+    }
+
+    public async Task<CustomerMeterDto> SaveAsync(
+        SaveCustomerMeterRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var code = (request.CustomerCode ?? string.Empty).Trim().ToUpperInvariant();
+        var fullName = (request.FullName ?? string.Empty).Trim();
+        var address = (request.Address ?? string.Empty).Trim();
+        var serial = (request.MeterSerialNumber ?? string.Empty).Trim().ToUpperInvariant();
+
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            throw new DomainValidationException("Mã khách hàng không được để trống.", "CustomerCode");
+        }
+
+        if (string.IsNullOrWhiteSpace(fullName))
+        {
+            throw new DomainValidationException("Họ tên khách hàng không được để trống.", "FullName");
+        }
+
+        if (string.IsNullOrWhiteSpace(address))
+        {
+            throw new DomainValidationException("Địa chỉ không được để trống.", "Address");
+        }
+
+        if (string.IsNullOrWhiteSpace(serial))
+        {
+            throw new DomainValidationException("Số sê-ri công tơ không được để trống.", "MeterSerialNumber");
+        }
+
+        PeriodHelper.ValidatePeriod(request.StartYear, request.StartMonth);
+
+        if (request.InitialIndex < 0)
+        {
+            throw new DomainValidationException("Chỉ số ban đầu không được âm.", "InitialIndex");
+        }
+
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+
+        var duplicateCode = await db.Customers.AnyAsync(
+            c => c.Code.ToLower() == code.ToLower() && (!request.CustomerId.HasValue || c.Id != request.CustomerId.Value),
+            cancellationToken);
+        if (duplicateCode)
+        {
+            throw new DomainValidationException($"Mã khách hàng '{code}' đã tồn tại.", "CustomerCode");
+        }
+
+        var duplicateSerial = await db.Meters.AnyAsync(
+            m => m.SerialNumber.ToLower() == serial.ToLower() && (!request.MeterId.HasValue || m.Id != request.MeterId.Value),
+            cancellationToken);
+        if (duplicateSerial)
+        {
+            throw new DomainValidationException($"Số sê-ri công tơ '{serial}' đã tồn tại.", "MeterSerialNumber");
+        }
+
+        Customer customer;
+        Meter meter;
+        var hasHistory = false;
+
+        const string concurrencyMessage =
+            "Thông tin khách hàng vừa được người khác cập nhật. Vui lòng tải lại danh sách trước khi lưu.";
+
+        if (request.CustomerId.HasValue && request.MeterId.HasValue)
+        {
+            customer = await db.Customers.FirstOrDefaultAsync(c => c.Id == request.CustomerId.Value, cancellationToken)
+                ?? throw new DomainValidationException("Không tìm thấy khách hàng cần cập nhật.");
+
+            RowVersionHelper.ApplyExpectedRowVersion(
+                db,
+                customer,
+                customer.RowVersion,
+                request.CustomerRowVersion,
+                concurrencyMessage,
+                "CustomerRowVersion");
+
+            meter = await db.Meters
+                .Include(m => m.Readings)
+                .FirstOrDefaultAsync(m => m.Id == request.MeterId.Value && m.CustomerId == customer.Id, cancellationToken)
+                ?? throw new DomainValidationException("Không tìm thấy công tơ cần cập nhật.");
+
+            hasHistory = meter.Readings.Count > 0;
+            if (hasHistory &&
+                (meter.StartYear != request.StartYear ||
+                 meter.StartMonth != request.StartMonth ||
+                 meter.InitialIndex != request.InitialIndex))
+            {
+                throw new DomainValidationException(
+                    "Công tơ đã có lịch sử ghi điện, không được thay đổi tháng bắt đầu hoặc chỉ số ban đầu.",
+                    "InitialIndex");
+            }
+
+            customer.Code = code;
+            customer.FullName = fullName;
+            customer.Address = address;
+            customer.CustomerType = request.CustomerType;
+            db.Entry(customer).Property(x => x.FullName).IsModified = true;
+
+            meter.SerialNumber = serial;
+            meter.StartYear = request.StartYear;
+            meter.StartMonth = request.StartMonth;
+            meter.InitialIndex = request.InitialIndex;
+        }
+        else
+        {
+            customer = new Customer
+            {
+                Code = code,
+                FullName = fullName,
+                Address = address,
+                CustomerType = request.CustomerType,
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow
+            };
+
+            meter = new Meter
+            {
+                Customer = customer,
+                SerialNumber = serial,
+                StartYear = request.StartYear,
+                StartMonth = request.StartMonth,
+                InitialIndex = request.InitialIndex,
+                IsActive = true
+            };
+
+            db.Customers.Add(customer);
+            db.Meters.Add(meter);
+        }
+
+        await RowVersionHelper.SaveChangesWithConcurrencyAsync(db, concurrencyMessage, cancellationToken);
+
+        return new CustomerMeterDto(
+            CustomerId: customer.Id,
+            CustomerCode: customer.Code,
+            FullName: customer.FullName,
+            Address: customer.Address,
+            CustomerIsActive: customer.IsActive,
+            MeterId: meter.Id,
+            MeterSerialNumber: meter.SerialNumber,
+            StartYear: meter.StartYear,
+            StartMonth: meter.StartMonth,
+            InitialIndex: meter.InitialIndex,
+            MeterIsActive: meter.IsActive,
+            HasReadingHistory: hasHistory,
+            CustomerType: customer.CustomerType,
+            CustomerRowVersion: RowVersionHelper.Encode(customer.RowVersion));
+    }
+
+    public async Task SetActiveAsync(
+        int meterId,
+        bool isActive,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+
+        var meter = await db.Meters
+            .Include(m => m.Customer)
+            .FirstOrDefaultAsync(m => m.Id == meterId, cancellationToken)
+            ?? throw new DomainValidationException("Không tìm thấy công tơ.");
+
+        if (isActive)
+        {
+            var otherActive = await db.Meters.AnyAsync(
+                m => m.CustomerId == meter.CustomerId && m.Id != meter.Id && m.IsActive,
+                cancellationToken);
+            if (otherActive)
+            {
+                throw new DomainValidationException("Hộ này đã có một công tơ khác đang hoạt động.");
+            }
+
+            meter.IsActive = true;
+            meter.Customer.IsActive = true;
+        }
+        else
+        {
+            meter.IsActive = false;
+            var anyOtherActive = await db.Meters.AnyAsync(
+                m => m.CustomerId == meter.CustomerId && m.Id != meter.Id && m.IsActive,
+                cancellationToken);
+            if (!anyOtherActive)
+            {
+                meter.Customer.IsActive = false;
+            }
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<MeterReplacementDto> ReplaceMeterAsync(
+        ReplaceMeterRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        PeriodHelper.ValidatePeriod(request.PeriodYear, request.PeriodMonth);
+
+        var newSerial = (request.NewMeterSerialNumber ?? string.Empty).Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(newSerial))
+        {
+            throw new DomainValidationException("Số sê-ri công tơ mới không được để trống.", "NewMeterSerialNumber");
+        }
+
+        if (request.OldMeterFinalIndex < 0)
+        {
+            throw new DomainValidationException("Chỉ số chốt công tơ cũ không được âm.", "OldMeterFinalIndex");
+        }
+
+        if (request.NewMeterInitialIndex < 0)
+        {
+            throw new DomainValidationException("Chỉ số ban đầu của công tơ mới không được âm.", "NewMeterInitialIndex");
+        }
+
+        var reason = (request.Reason ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            reason = "Đổi công tơ định kỳ / thay thế";
+        }
+
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        try
+        {
+            var oldMeter = await db.Meters
+                .Include(m => m.Customer)
+                .FirstOrDefaultAsync(m => m.Id == request.OldMeterId, cancellationToken)
+                ?? throw new DomainValidationException("Không tìm thấy công tơ cần thay thế.");
+
+            if (!oldMeter.IsActive || !oldMeter.Customer.IsActive)
+            {
+                throw new DomainValidationException("Chỉ có thể đổi công tơ đang hoạt động.");
+            }
+
+            var serialExists = await db.Meters.AnyAsync(
+                m => m.SerialNumber.ToLower() == newSerial.ToLower(),
+                cancellationToken);
+            if (serialExists)
+            {
+                throw new DomainValidationException($"Số sê-ri công tơ mới '{newSerial}' đã tồn tại.", "NewMeterSerialNumber");
+            }
+
+            var cmp = PeriodHelper.ComparePeriods(
+                request.PeriodYear,
+                request.PeriodMonth,
+                oldMeter.StartYear,
+                oldMeter.StartMonth);
+            if (cmp < 0)
+            {
+                throw new DomainValidationException(
+                    $"Kỳ đổi công tơ ({PeriodHelper.FormatPeriod(request.PeriodYear, request.PeriodMonth)}) không thể nhỏ hơn kỳ bắt đầu công tơ cũ ({PeriodHelper.FormatPeriod(oldMeter.StartYear, oldMeter.StartMonth)}).");
+            }
+
+            // Chặn nếu công tơ cũ đã có chỉ số phát hành hoặc hóa đơn trong kỳ đổi
+            var currentPeriod = await db.BillingPeriods
+                .FirstOrDefaultAsync(p => p.Year == request.PeriodYear && p.Month == request.PeriodMonth, cancellationToken);
+
+            if (currentPeriod is not null)
+            {
+                var currentReading = await db.MeterReadings
+                    .Include(r => r.Invoice)
+                    .FirstOrDefaultAsync(
+                        r => r.MeterId == oldMeter.Id && r.BillingPeriodId == currentPeriod.Id,
+                        cancellationToken);
+
+                if (currentReading is not null)
+                {
+                    if (currentReading.Status == ReadingStatus.Issued || currentReading.Invoice is not null)
+                    {
+                        throw new DomainValidationException(
+                            $"Công tơ cũ đã phát hành hóa đơn trong kỳ {PeriodHelper.FormatPeriod(request.PeriodYear, request.PeriodMonth)}, hãy thực hiện đổi công tơ ở kỳ tiếp theo.");
+                    }
+
+                    // Nếu mới là bản nháp trên công tơ cũ ở kỳ đổi thì xóa nháp đó để chuyển sang công tơ mới
+                    db.MeterReadings.Remove(currentReading);
+                }
+            }
+
+            int oldStartIndex;
+            if (cmp == 0)
+            {
+                oldStartIndex = oldMeter.InitialIndex;
+            }
+            else
+            {
+                var (prevYear, prevMonth) = PeriodHelper.GetPreviousPeriod(request.PeriodYear, request.PeriodMonth);
+                var prevPeriod = await db.BillingPeriods
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(p => p.Year == prevYear && p.Month == prevMonth, cancellationToken);
+
+                var prevReading = prevPeriod is null
+                    ? null
+                    : await db.MeterReadings
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(
+                            r => r.MeterId == oldMeter.Id && r.BillingPeriodId == prevPeriod.Id,
+                            cancellationToken);
+
+                if (prevReading is null || prevReading.Status != ReadingStatus.Issued)
+                {
+                    throw new DomainValidationException(
+                        $"Công tơ cũ thiếu chỉ số đã phát hành của kỳ {PeriodHelper.FormatPeriod(prevYear, prevMonth)} trước khi đổi công tơ.");
+                }
+
+                oldStartIndex = prevReading.NewIndex;
+            }
+
+            if (request.OldMeterFinalIndex < oldStartIndex)
+            {
+                throw new DomainValidationException(
+                    $"Chỉ số chốt công tơ cũ ({request.OldMeterFinalIndex:N0}) phải lớn hơn hoặc bằng chỉ số đầu kỳ ({oldStartIndex:N0}).",
+                    "OldMeterFinalIndex");
+            }
+
+            var oldMeterKwh = request.OldMeterFinalIndex - oldStartIndex;
+
+            // Cộng dồn cả phần carryover nếu chính công tơ cũ cũng từng nhận đổi trong cùng kỳ
+            var existingCarryover = await db.MeterReplacements
+                .AsNoTracking()
+                .Where(r => r.NewMeterId == oldMeter.Id &&
+                            r.PeriodYear == request.PeriodYear &&
+                            r.PeriodMonth == request.PeriodMonth)
+                .Select(r => r.OldMeterKwh)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            var totalCarryoverKwh = oldMeterKwh + existingCarryover;
+
+            oldMeter.IsActive = false;
+
+            var newMeter = new Meter
+            {
+                CustomerId = oldMeter.CustomerId,
+                SerialNumber = newSerial,
+                StartYear = request.PeriodYear,
+                StartMonth = request.PeriodMonth,
+                InitialIndex = request.NewMeterInitialIndex,
+                IsActive = true
+            };
+
+            db.Meters.Add(newMeter);
+            await db.SaveChangesAsync(cancellationToken);
+
+            var replacement = new MeterReplacement
+            {
+                CustomerId = oldMeter.CustomerId,
+                OldMeterId = oldMeter.Id,
+                NewMeterId = newMeter.Id,
+                PeriodYear = request.PeriodYear,
+                PeriodMonth = request.PeriodMonth,
+                OldMeterStartIndex = oldStartIndex,
+                OldMeterFinalIndex = request.OldMeterFinalIndex,
+                OldMeterKwh = totalCarryoverKwh,
+                NewMeterInitialIndex = request.NewMeterInitialIndex,
+                Reason = reason,
+                ReplacedAt = DateTime.Now
+            };
+
+            db.MeterReplacements.Add(replacement);
+            await db.SaveChangesAsync(cancellationToken);
+            await tx.CommitAsync(cancellationToken);
+
+            return new MeterReplacementDto(
+                Id: replacement.Id,
+                CustomerId: oldMeter.CustomerId,
+                CustomerCode: oldMeter.Customer.Code,
+                CustomerName: oldMeter.Customer.FullName,
+                OldMeterId: oldMeter.Id,
+                OldMeterSerial: oldMeter.SerialNumber,
+                NewMeterId: newMeter.Id,
+                NewMeterSerial: newMeter.SerialNumber,
+                PeriodYear: replacement.PeriodYear,
+                PeriodMonth: replacement.PeriodMonth,
+                OldMeterStartIndex: replacement.OldMeterStartIndex,
+                OldMeterFinalIndex: replacement.OldMeterFinalIndex,
+                OldMeterKwh: replacement.OldMeterKwh,
+                NewMeterInitialIndex: replacement.NewMeterInitialIndex,
+                Reason: replacement.Reason,
+                ReplacedAt: replacement.ReplacedAt);
+        }
+        catch
+        {
+            await tx.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<IReadOnlyList<MeterReplacementDto>> GetReplacementsAsync(
+        int? customerId = null,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+
+        var query = db.MeterReplacements
+            .AsNoTracking()
+            .Include(r => r.Customer)
+            .Include(r => r.OldMeter)
+            .Include(r => r.NewMeter)
+            .AsQueryable();
+
+        if (customerId.HasValue)
+        {
+            query = query.Where(r => r.CustomerId == customerId.Value);
+        }
+
+        var list = await query
+            .OrderByDescending(r => r.ReplacedAt)
+            .ThenByDescending(r => r.Id)
+            .ToListAsync(cancellationToken);
+
+        return list.Select(r => new MeterReplacementDto(
+            Id: r.Id,
+            CustomerId: r.CustomerId,
+            CustomerCode: r.Customer.Code,
+            CustomerName: r.Customer.FullName,
+            OldMeterId: r.OldMeterId,
+            OldMeterSerial: r.OldMeter.SerialNumber,
+            NewMeterId: r.NewMeterId,
+            NewMeterSerial: r.NewMeter.SerialNumber,
+            PeriodYear: r.PeriodYear,
+            PeriodMonth: r.PeriodMonth,
+            OldMeterStartIndex: r.OldMeterStartIndex,
+            OldMeterFinalIndex: r.OldMeterFinalIndex,
+            OldMeterKwh: r.OldMeterKwh,
+            NewMeterInitialIndex: r.NewMeterInitialIndex,
+            Reason: r.Reason,
+            ReplacedAt: r.ReplacedAt))
+            .ToList();
+    }
+}
