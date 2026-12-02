@@ -317,7 +317,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ userRole, onToast 
       {/* Main Split View */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
         {/* Left List */}
-        <div className="lg:col-span-7 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+        <div className="cosmic-panel lg:col-span-7 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
           <div className="overflow-auto flex-1">
             <table className="w-full border-collapse text-left">
               <thead className="sticky top-0 z-10 bg-[var(--bg-elevated)] border-b border-[var(--border)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -415,7 +415,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ userRole, onToast 
         </div>
 
         {/* Right Form Inspector */}
-        <div className="lg:col-span-5 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+        <div className="cosmic-panel lg:col-span-5 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
           <div className="px-4 py-3 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-[13.5px] font-semibold text-[var(--text-primary)]">

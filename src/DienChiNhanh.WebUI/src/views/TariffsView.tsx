@@ -302,7 +302,7 @@ export const TariffsView: React.FC<TariffsViewProps> = ({ userRole, onToast }) =
       {/* Split Layout */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
         {/* Version List */}
-        <div className="lg:col-span-5 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+        <div className="cosmic-panel lg:col-span-5 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
           <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--bg-elevated)] text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
             Các phiên bản biểu giá ({versions.length})
           </div>
@@ -367,7 +367,7 @@ export const TariffsView: React.FC<TariffsViewProps> = ({ userRole, onToast }) =
         </div>
 
         {/* Version Editor */}
-        <div className="lg:col-span-7 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+        <div className="cosmic-panel lg:col-span-7 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
           <div className="px-4 py-3 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center justify-between">
             <h2 className="text-[13.5px] font-semibold text-[var(--text-primary)]">
               {editingId ? 'Chi tiết phiên bản biểu giá' : 'Lập phiên bản biểu giá mới'}

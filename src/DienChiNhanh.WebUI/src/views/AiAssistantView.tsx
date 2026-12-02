@@ -228,8 +228,30 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ onToast }) => 
           e.preventDefault();
           void submitQuestion();
         }}
-        className="p-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] flex flex-wrap items-center gap-2.5"
+        className="cosmic-frame cosmic-panel relative p-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] flex flex-wrap items-center gap-2.5"
       >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 64 24"
+          className="cosmic-only pointer-events-none absolute -top-2.5 right-4 w-12 h-5 z-10"
+          fill="none"
+        >
+          <path
+            d="M4 16 C18 6, 36 18, 56 6"
+            stroke="url(#dcnAiComposerGoldCyan)"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            opacity="0.85"
+          />
+          <circle cx="56" cy="6" r="2.2" fill="#fbbf24" />
+          <circle cx="34" cy="12" r="1.5" fill="#38bdf8" />
+          <defs>
+            <linearGradient id="dcnAiComposerGoldCyan" x1="4" y1="16" x2="56" y2="6" gradientUnits="userSpaceOnUse">
+              <stop stopColor="#38bdf8" />
+              <stop offset="1" stopColor="#fbbf24" />
+            </linearGradient>
+          </defs>
+        </svg>
         <MessageSquare className="w-4 h-4 text-[var(--accent-text)] ml-1 shrink-0" />
         <input
           type="text"
@@ -241,7 +263,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ onToast }) => 
         <button
           type="submit"
           disabled={!question.trim() || asking}
-          className="h-9 px-4 rounded-lg text-[12.5px] font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+          className="cosmic-btn-accent h-9 px-4 rounded-lg text-[12.5px] font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
         >
           {asking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
           Phân tích ngay

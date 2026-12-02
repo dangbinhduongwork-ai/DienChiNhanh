@@ -3,6 +3,7 @@ import {
   Search,
   Sun,
   Moon,
+  Sparkles,
   Database,
   CornerDownLeft,
   PanelLeft,
@@ -19,6 +20,7 @@ interface CommandPaletteProps {
   onClose: () => void;
   onSelectTab: (tab: TabKey) => void;
   onToggleTheme: () => void;
+  onOpenThemeSettings: () => void;
   onToggleSidebar: () => void;
   onOpenDbSettings: () => void;
   onOpenUpdateModal: () => void;
@@ -42,6 +44,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onClose,
   onSelectTab,
   onToggleTheme,
+  onOpenThemeSettings,
   onToggleSidebar,
   onOpenDbSettings,
   onOpenUpdateModal,
@@ -68,15 +71,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     const sysCommands: PaletteCommand[] = [
       {
+        id: 'action:custom-theme',
+        group: 'Hệ thống',
+        label: 'Tùy chỉnh giao diện kính mờ & hình nền',
+        hint: 'Chọn ảnh nền riêng, độ mờ kính và viền Vàng – Xanh',
+        icon: Sparkles,
+        keywords: 'custom theme wallpaper hình nền kính mờ vàng xanh glass',
+        run: onOpenThemeSettings,
+      },
+      {
         id: 'action:theme',
         group: 'Hệ thống',
         label:
-          theme === 'dark'
+          theme === 'cosmic'
             ? 'Chuyển sang giao diện Sáng (Light Mode)'
-            : 'Chuyển sang giao diện Tối (Dark Mode)',
-        hint: 'Đổi màu sắc toàn ứng dụng',
-        icon: theme === 'dark' ? Sun : Moon,
-        keywords: 'theme sáng tối dark light màu giao diện',
+            : theme === 'light'
+              ? 'Chuyển sang giao diện Tối cổ điển (Dark Mode)'
+              : 'Chuyển sang giao diện Kính mờ Vàng-Xanh (Cosmic)',
+        hint: 'Chuyển đổi nhanh chế độ màu toàn ứng dụng',
+        icon: theme === 'light' ? Moon : Sun,
+        keywords: 'theme sáng tối dark light cosmic kính mờ màu giao diện',
         run: onToggleTheme,
       },
       {
@@ -126,6 +140,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     theme,
     onSelectTab,
     onToggleTheme,
+    onOpenThemeSettings,
     onToggleSidebar,
     onOpenDbSettings,
     onOpenUpdateModal,

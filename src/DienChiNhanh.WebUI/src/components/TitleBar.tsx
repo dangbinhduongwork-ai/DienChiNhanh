@@ -4,6 +4,7 @@ import {
   Search,
   Sun,
   Moon,
+  Sparkles,
   Minus,
   Square,
   Copy,
@@ -16,6 +17,7 @@ interface TitleBarProps {
   theme: ThemeMode;
   maximized: boolean;
   onToggleTheme: () => void;
+  onOpenThemeSettings: () => void;
   onOpenPalette: () => void;
 }
 
@@ -23,6 +25,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   theme,
   maximized,
   onToggleTheme,
+  onOpenThemeSettings,
   onOpenPalette,
 }) => {
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -42,11 +45,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     <header
       onMouseDown={handleMouseDown}
       onDoubleClick={handleDoubleClick}
-      className="no-select h-10 shrink-0 flex items-center justify-between px-3 border-b border-[var(--border)] bg-[var(--bg-sidebar)]"
+      className="dcn-glass-header no-select h-10 shrink-0 flex items-center justify-between px-3 border-b border-[var(--border)] bg-[var(--bg-sidebar)]"
     >
       {/* Left: Brand */}
       <div className="flex items-center gap-2.5 min-w-[200px]">
-        <div className="w-6 h-6 rounded-md bg-gradient-to-br from-blue-500 to-cyan-400 flex items-center justify-center shadow-sm">
+        <div
+          className={`w-6 h-6 rounded-md flex items-center justify-center shadow-sm ${
+            theme === 'cosmic'
+              ? 'bg-gradient-to-br from-amber-400 via-sky-400 to-cyan-400 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+              : 'bg-gradient-to-br from-blue-500 to-cyan-400'
+          }`}
+        >
           <Zap className="w-3.5 h-3.5 text-white stroke-[2.2]" />
         </div>
         <span className="font-semibold text-[13px] tracking-tight text-[var(--text-primary)]">
@@ -77,14 +86,33 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       <div className="flex items-center h-full -mr-3">
         <button
           type="button"
+          onClick={onOpenThemeSettings}
+          title="Tùy chỉnh giao diện kính mờ & hình nền"
+          className={`w-9 h-10 flex items-center justify-center transition-colors cursor-pointer ${
+            theme === 'cosmic'
+              ? 'text-[var(--gold)] hover:bg-[var(--bg-hover)]'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
           onClick={onToggleTheme}
-          title={theme === 'dark' ? 'Chuyển giao diện sáng' : 'Chuyển giao diện tối'}
+          title={
+            theme === 'cosmic'
+              ? 'Chuyển sang giao diện Sáng'
+              : theme === 'light'
+                ? 'Chuyển sang giao diện Tối cổ điển'
+                : 'Chuyển sang giao diện Kính mờ Vàng-Xanh'
+          }
           className="w-9 h-10 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
         >
-          {theme === 'dark' ? (
-            <Sun className="w-3.5 h-3.5" />
-          ) : (
+          {theme === 'light' ? (
             <Moon className="w-3.5 h-3.5" />
+          ) : (
+            <Sun className="w-3.5 h-3.5" />
           )}
         </button>
 

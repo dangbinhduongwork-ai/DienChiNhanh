@@ -151,7 +151,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onToast }) => {
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)]">
+        <div className="cosmic-panel p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)]">
           <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
             <span>Tổng sản lượng</span>
             <Zap className="w-4 h-4 text-[var(--accent-text)]" />
@@ -161,7 +161,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onToast }) => {
           </div>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)]">
+        <div className="cosmic-panel p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)]">
           <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
             <span>Tổng phải thu</span>
             <Receipt className="w-4 h-4 text-[var(--accent-text)]" />
@@ -171,7 +171,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onToast }) => {
           </div>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)]">
+        <div className="cosmic-panel p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)]">
           <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
             <span>Đã thu</span>
             <CheckCircle2 className="w-4 h-4 text-[var(--success-text)]" />
@@ -181,7 +181,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onToast }) => {
           </div>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)]">
+        <div className="cosmic-panel p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)]">
           <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
             <span>Còn nợ</span>
             <AlertCircle className="w-4 h-4 text-[var(--danger-text)]" />
@@ -230,7 +230,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onToast }) => {
       </div>
 
       {/* Reconciliation Table */}
-      <div className="flex-1 min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden flex flex-col">
+      <div className="cosmic-panel flex-1 min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden flex flex-col">
         <div className="overflow-auto flex-1">
           <table className="w-full border-collapse text-left">
             <thead className="sticky top-0 z-10 bg-[var(--bg-elevated)] border-b border-[var(--border)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">

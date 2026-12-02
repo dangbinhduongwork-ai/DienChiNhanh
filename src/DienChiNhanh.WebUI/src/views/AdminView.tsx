@@ -234,7 +234,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ currentUser, onToast }) =>
       {subTab === 'users' ? (
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
           {/* Users Table */}
-          <div className="lg:col-span-7 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+          <div className="cosmic-panel lg:col-span-7 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
             <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center justify-between">
               <span className="text-[12px] font-semibold text-[var(--text-primary)]">
                 Danh sách nhân viên ({users.length})
@@ -316,7 +316,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ currentUser, onToast }) =>
           </div>
 
           {/* Right Form */}
-          <div className="lg:col-span-5 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+          <div className="cosmic-panel lg:col-span-5 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
             <div className="px-4 py-3 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center justify-between">
               <h2 className="text-[13.5px] font-semibold text-[var(--text-primary)]">
                 {editingId ? `Sửa tài khoản: ${username}` : 'Tạo tài khoản nhân viên mới'}
@@ -461,7 +461,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ currentUser, onToast }) =>
             </button>
           </div>
 
-          <div className="flex-1 min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden flex flex-col">
+          <div className="cosmic-panel flex-1 min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden flex flex-col">
             <div className="flex-1 overflow-auto">
               <table className="w-full border-collapse text-left text-[12.5px]">
                 <thead className="sticky top-0 bg-[var(--bg-elevated)] border-b border-[var(--border)] text-[11px] uppercase tracking-wider text-[var(--text-muted)]">

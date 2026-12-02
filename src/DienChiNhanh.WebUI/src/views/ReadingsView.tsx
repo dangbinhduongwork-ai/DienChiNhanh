@@ -411,7 +411,7 @@ export const ReadingsView: React.FC<ReadingsViewProps> = ({
       {/* Split Panel */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
         {/* Table */}
-        <div className="lg:col-span-7 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+        <div className="cosmic-panel lg:col-span-7 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
           <div className="overflow-auto flex-1">
             <table className="w-full border-collapse text-left">
               <thead className="sticky top-0 z-10 bg-[var(--bg-elevated)] border-b border-[var(--border)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -500,7 +500,7 @@ export const ReadingsView: React.FC<ReadingsViewProps> = ({
         </div>
 
         {/* Right Entry Card */}
-        <div className="lg:col-span-5 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+        <div className="cosmic-panel lg:col-span-5 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
           {!selectedEntry ? (
             <div className="flex-1 flex items-center justify-center p-8 text-center text-[var(--text-muted)]">
               Chọn một hộ khách hàng ở danh sách bên trái để ghi chỉ số điện.

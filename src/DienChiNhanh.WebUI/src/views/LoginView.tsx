@@ -8,6 +8,7 @@ import {
   Database,
   AlertCircle,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { invoke } from '../lib/bridge';
 import { AppInfoDto, ToastItem, UserDto } from '../lib/types';
@@ -16,6 +17,7 @@ interface LoginViewProps {
   appInfo: AppInfoDto | null;
   onLoginSuccess: (user: UserDto) => void;
   onOpenDbSettings: () => void;
+  onOpenThemeSettings?: () => void;
   onToast: (toast: Omit<ToastItem, 'id'>) => void;
 }
 
@@ -30,6 +32,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   appInfo,
   onLoginSuccess,
   onOpenDbSettings,
+  onOpenThemeSettings,
   onToast,
 }) => {
   const [username, setUsername] = useState('admin');
@@ -61,9 +64,32 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   return (
     <div className="h-full w-full flex items-center justify-center p-4 animate-fade-in">
-      <div className="w-full max-w-[420px] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[var(--shadow-modal)] overflow-hidden">
+      <div className="cosmic-frame cosmic-panel relative w-full max-w-[420px] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[var(--shadow-modal)] overflow-hidden">
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 88 44"
+          className="cosmic-only pointer-events-none absolute top-2 right-3 w-16 h-8 opacity-75 z-10"
+          fill="none"
+        >
+          <path
+            d="M12 22 C28 10, 48 30, 74 12"
+            stroke="url(#dcnLoginGoldCyan)"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+            opacity="0.7"
+          />
+          <circle cx="74" cy="12" r="2.2" fill="#fbbf24" />
+          <circle cx="48" cy="21" r="1.6" fill="#38bdf8" />
+          <circle cx="24" cy="17" r="1.2" fill="#fde68a" />
+          <defs>
+            <linearGradient id="dcnLoginGoldCyan" x1="12" y1="22" x2="74" y2="12" gradientUnits="userSpaceOnUse">
+              <stop stopColor="#38bdf8" />
+              <stop offset="1" stopColor="#fbbf24" />
+            </linearGradient>
+          </defs>
+        </svg>
         <div className="px-6 pt-6 pb-4 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-cyan-400 flex items-center justify-center shadow-md shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-400 via-sky-400 to-cyan-400 flex items-center justify-center shadow-md shrink-0">
             <Zap className="w-5 h-5 text-white stroke-[2.2]" />
           </div>
           <div className="min-w-0">
@@ -120,7 +146,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <button
             type="submit"
             disabled={submitting}
-            className="w-full h-9.5 rounded-lg text-[13px] font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+            className="cosmic-btn-accent w-full h-9.5 rounded-lg text-[13px] font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
           >
             {submitting ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -172,13 +198,24 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 : `${appInfo.server} · ${appInfo.database}`
               : 'SQL Server'}
           </span>
-          <button
-            type="button"
-            onClick={onOpenDbSettings}
-            className="inline-flex items-center gap-1 text-[var(--accent-text)] hover:underline cursor-pointer shrink-0 ml-2"
-          >
-            <Database className="w-3 h-3" /> Đổi kết nối
-          </button>
+          <div className="flex items-center gap-3 shrink-0 ml-2">
+            {onOpenThemeSettings && (
+              <button
+                type="button"
+                onClick={onOpenThemeSettings}
+                className="inline-flex items-center gap-1 text-[var(--gold)] hover:underline cursor-pointer"
+              >
+                <Sparkles className="w-3 h-3" /> Đổi nền
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenDbSettings}
+              className="inline-flex items-center gap-1 text-[var(--accent-text)] hover:underline cursor-pointer"
+            >
+              <Database className="w-3 h-3" /> Đổi kết nối
+            </button>
+          </div>
         </div>
       </div>
     </div>

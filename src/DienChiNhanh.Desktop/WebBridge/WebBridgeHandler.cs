@@ -262,7 +262,7 @@ public sealed class WebBridgeHandler
                         NativeWindowHelper.ApplyWindowTheme(_window, isDark);
                         _window.Background = new System.Windows.Media.SolidColorBrush(
                             isDark
-                                ? System.Windows.Media.Color.FromRgb(13, 13, 15)
+                                ? System.Windows.Media.Color.FromRgb(5, 10, 22)
                                 : System.Windows.Media.Color.FromRgb(248, 250, 252));
                     }
                 });

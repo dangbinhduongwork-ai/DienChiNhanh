@@ -8,7 +8,21 @@ export type TabKey =
   | 'admin'
   | 'ai';
 
-export type ThemeMode = 'dark' | 'light';
+export type ThemeMode = 'cosmic' | 'dark' | 'light';
+
+export type WallpaperPosition = 'center' | 'top' | 'bottom';
+
+export interface ThemeConfig {
+  mode: ThemeMode;
+  presetId: string;
+  customWallpaperUrl: string;
+  hasCustomImage: boolean;
+  wallpaperPosition: WallpaperPosition;
+  overlayOpacity: number;
+  glassOpacity: number;
+  glassBlur: number;
+  goldCyanBorder: boolean;
+}
 
 export type UserRole = 'Admin' | 'MeterReader' | 'BillingClerk' | 'Cashier';
 

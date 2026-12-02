@@ -9,7 +9,7 @@
         MinWidth="1020"
         MinHeight="660"
         WindowStartupLocation="CenterScreen"
-        Background="#0D0D0F">
+        Background="#050A16">
 
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="0"
@@ -19,7 +19,7 @@
                             UseAeroCaptionButtons="False"/>
     </shell:WindowChrome.WindowChrome>
 
-    <Border x:Name="RootBorder" Background="#0D0D0F">
+    <Border x:Name="RootBorder" Background="#050A16">
         <wv2:WebView2 x:Name="WebView"/>
     </Border>
 </Window>

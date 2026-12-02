@@ -127,7 +127,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 shrink-0">
-        <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] space-y-2">
+        <div className="cosmic-panel p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] space-y-2">
           <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
             <span>Hộ hoạt động &amp; Tiến độ ghi</span>
             <Users className="w-4 h-4 text-[var(--accent-text)]" />
@@ -148,7 +148,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] space-y-1.5">
+        <div className="cosmic-panel p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] space-y-1.5">
           <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
             <span>Tổng sản lượng điện kỳ</span>
             <Zap className="w-4 h-4 text-[var(--warning-text)]" />
@@ -161,7 +161,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] space-y-1.5">
+        <div className="cosmic-panel p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] space-y-1.5">
           <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
             <span>Tổng phải thu kỳ {formatPeriod(year, month)}</span>
             <Receipt className="w-4 h-4 text-[var(--accent-text)]" />
@@ -174,7 +174,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] space-y-2">
+        <div className="cosmic-panel p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] space-y-2">
           <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
             <span>Đã thu / Còn nợ</span>
             <CheckCircle2 className="w-4 h-4 text-[var(--success-text)]" />
@@ -199,7 +199,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* Main Chart + Alerts */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 min-h-[290px]">
         {/* 6-Month Trend SVG Bar Chart */}
-        <div className="lg:col-span-7 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] p-4 flex flex-col">
+        <div className="cosmic-panel lg:col-span-7 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] p-4 flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div>
               <h2 className="text-[13.5px] font-semibold text-[var(--text-primary)]">
@@ -328,7 +328,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Alerts & Action Queue */}
-        <div className="lg:col-span-5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] flex flex-col overflow-hidden">
+        <div className="cosmic-panel lg:col-span-5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] flex flex-col overflow-hidden">
           <div className="px-4 py-3 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center justify-between">
             <h2 className="text-[13.5px] font-semibold text-[var(--text-primary)]">
               Cảnh báo &amp; Việc cần xử lý
@@ -375,7 +375,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* Top 5 Consumers */}
-      <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden shrink-0">
+      <div className="cosmic-panel rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden shrink-0">
         <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Award className="w-4 h-4 text-[var(--warning-text)]" />

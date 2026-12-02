@@ -384,7 +384,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
       {/* Split Workspace */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
         {/* Left List */}
-        <div className="lg:col-span-5 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+        <div className="cosmic-panel lg:col-span-5 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
           <div className="overflow-y-auto flex-1 divide-y divide-[var(--border)]">
             {items.length === 0 ? (
               <div className="py-16 px-4 text-center text-[12.5px] text-[var(--text-muted)]">
@@ -449,7 +449,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
         </div>
 
         {/* Right Invoice Document Sheet */}
-        <div className="lg:col-span-7 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+        <div className="cosmic-panel lg:col-span-7 flex flex-col min-h-0 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
           {loadingDoc ? (
             <div className="flex-1 flex items-center justify-center gap-2 text-[var(--text-muted)]">
               <Loader2 className="w-4 h-4 animate-spin" /> Đang tải chi tiết hóa đơn...

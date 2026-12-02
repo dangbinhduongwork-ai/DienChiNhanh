@@ -49,8 +49,8 @@ public partial class MainWindow : Window
 
         try
         {
-            // Khớp màu nền Dark Mode trước khi khởi tạo WebView2 để tránh nháy trắng.
-            WebView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 13, 13, 15);
+            // Khớp màu nền Cosmic Navy trước khi khởi tạo WebView2 để tránh nháy trắng.
+            WebView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 5, 10, 22);
 
             var userDataFolder = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

@@ -244,3 +244,22 @@
     - Smoke test `v4.0.0`:
       - `DienChiNhanh.Desktop.exe`: `INSTANT_MS=4539 ALIVE=True HWND=23594970 LOG_BEFORE=0 LOG_AFTER=0`.
       - `DienChiNhanh.Api.exe`: `OK=True DB_CONNECTED=True VERSION=4.0.0 PORTAL_STATUS=200`.
+
+- **2026-12-02 (Nâng cấp giao diện Kính mờ Vàng-Xanh & Tùy chỉnh hình nền cho `DienChiNhanh.WebUI` / `DienChiNhanh.Desktop`):**
+  - **1. Hệ thống theme & lưu trữ ảnh nền:**
+    - Mở rộng `ThemeMode` (`cosmic` | `dark` | `light`) và thêm `ThemeConfig` trong [types.ts](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/lib/types.ts).
+    - Tạo [themeStorage.ts](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/lib/themeStorage.ts) với 4 mẫu nền vũ trụ ngoại tuyến (`Ánh sao Vũ trụ`, `Hào quang Điện lực`, `Đêm Hoàng kim`, `Tinh vân Lam Ngọc`), tối ưu hóa ảnh tải lên tối đa 2K (`2560px`) bằng Canvas và lưu bền vững qua IndexedDB (`dcn_theme_assets_db`, kèm fallback `localStorage`).
+  - **2. Glassmorphism, viền phát sáng Vàng-Xanh & Modal Studio:**
+    - Bổ sung `[data-theme="cosmic"]`, lớp nền cố định `.dcn-wallpaper-bg` / `.dcn-wallpaper-scrim`, kính mờ `.dcn-glass-header` / `.dcn-glass-sidebar` / `.cosmic-panel`, khung viền gradient vàng-xanh `.cosmic-frame` và xử lý `<select option>` cho WebView2 trong [index.css](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/index.css).
+    - Tạo [ThemeSettingsModal.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/components/ThemeSettingsModal.tsx) cho phép chọn 3 chế độ, kéo thả/chọn ảnh từ máy tính, dán URL, chọn 4 preset, chỉnh vị trí ảnh, thanh trượt độ tối lớp phủ / độ đục kính / độ mờ (`blur`) và bật/tắt viền phát sáng Vàng-Xanh.
+    - Tích hợp vào [App.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/App.tsx), [TitleBar.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/components/TitleBar.tsx), [Sidebar.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/components/Sidebar.tsx), [CommandPalette.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/components/CommandPalette.tsx), [LoginView.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/views/LoginView.tsx), [DashboardView.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/views/DashboardView.tsx) và [AiAssistantView.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/views/AiAssistantView.tsx).
+    - Đồng bộ màu nền khởi tạo Cosmic Navy `#050A16` trong [MainWindow.xaml](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/MainWindow.xaml), [MainWindow.xaml.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/MainWindow.xaml.cs) và [WebBridgeHandler.cs](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.Desktop/WebBridge/WebBridgeHandler.cs).
+  - **3. Kiểm tra tự động sau chỉnh sửa:**
+    - `npm run build` (`tsc -b && vite build`): đóng gói `src/DienChiNhanh.Desktop/Assets/webui/index.html` (`506.66 kB`, `gzip: 126.73 kB`).
+    - `dotnet build DienChiNhanh.sln -c Release`: `Build succeeded. 0 Warning(s), 0 Error(s)`.
+    - `dotnet test DienChiNhanh.sln -c Release --no-build --verbosity minimal`: `Passed: 49, Failed: 0, Skipped: 0, Total: 49`.
+    - Thao tác cần thử thủ công trên Windows: mở ứng dụng `DienChiNhanh.Desktop` để quan sát trực quan hiệu ứng kính mờ, chọn ảnh nền từ máy tính và kiểm tra độ tương phản trên các màn hình nghiệp vụ.
+  - **4. Tinh chỉnh giao diện & Phát hành `v4.1.0`:**
+    - Sửa selector `html[data-theme="cosmic"]` trong [index.css](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/index.css), tách `backgroundSize`/`backgroundRepeat` riêng cho 4 preset sao & lưới để giữ tỷ lệ sắc nét 1:1.
+    - Thêm kiểm tra giao thức `http://`/`https://`, escape URL (`sanitizeWallpaperUrl`, `toSafeCssUrl`) và kiểm tra tải thử ảnh URL trong [themeStorage.ts](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/lib/themeStorage.ts), [ThemeSettingsModal.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/components/ThemeSettingsModal.tsx) và [App.tsx](file:///E:/30.my/DienChiNhanh/src/DienChiNhanh.WebUI/src/App.tsx).
+    - Gắn `.cosmic-panel` đồng bộ cho 6 màn hình nghiệp vụ còn lại (`CustomersView`, `ReadingsView`, `TariffsView`, `InvoicesView`, `ReportsView`, `AdminView`) và nâng phiên bản lên `4.1.0`.

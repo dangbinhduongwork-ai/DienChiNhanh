@@ -31,7 +31,7 @@ public sealed class AppUpdateService
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("DienChiNhanh/4.0.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("DienChiNhanh/4.1.0");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
@@ -39,7 +39,7 @@ public sealed class AppUpdateService
     public static string GetCurrentVersionString()
     {
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
-        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "4.0.0";
+        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "4.1.0";
     }
 
     public async Task<AppVersionCheckResult> CheckForUpdateAsync(CancellationToken cancellationToken = default)
