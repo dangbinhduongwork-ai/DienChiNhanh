@@ -108,21 +108,10 @@ jobs:
             Copy-Item $setupExe.FullName artifacts/release/DienChiNhanh-win-Setup.exe -Force
           }
 
-      - name: Ký số Azure Trusted Signing (nếu đã cấu hình Secrets)
-        if: env.AZURE_SIGNING_ENDPOINT != '' && env.AZURE_CLIENT_ID != ''
-        uses: azure/trusted-signing-action@v0.5.8
-        with:
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
-          files-folder: artifacts/release
-          files-folder-filter: exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
+      - name: Kiểm tra cấu hình ký số (tùy chọn Azure Trusted Signing)
+        if: env.AZURE_SIGNING_ENDPOINT == '' || env.AZURE_CLIENT_ID == ''
+        shell: pwsh
+        run: Write-Host "Bo qua ky so Windows (chua cau hinh Azure Trusted Signing Secrets)."
 
       - name: Tạo bảng kiểm tra SHA256SUMS.txt
         shell: pwsh
